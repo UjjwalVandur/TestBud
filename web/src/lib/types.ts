@@ -45,6 +45,7 @@ export interface UploadSchemaResult {
 
 export interface ExecutionItem {
   execution_id: string;
+  run_id: string | null;
   test_case_id: string;
   category: string;
   expected_status: number;
@@ -68,10 +69,55 @@ export interface ExecutionListResult {
 }
 
 export interface ExecutionRunResult {
+  run_id: string;
   schema_id: string;
+  status: string;
   total: number;
   passed: number;
   failed: number;
+}
+
+export interface RunItem {
+  run_id: string;
+  schema_id: string;
+  target_url: string;
+  status: "running" | "completed" | "failed";
+  total: number;
+  passed: number;
+  failed: number;
+  error?: string;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  created_at: string;
+}
+
+export interface ApiKeyItem {
+  id: string;
+  name: string;
+  prefix: string;
+  created_at: string;
+  last_used_at: string | null;
+}
+
+/** Returned once at creation; `key` is never retrievable again. */
+export interface CreatedApiKey extends ApiKeyItem {
+  key: string;
+}
+
+export interface TargetItem {
+  id: string;
+  host: string;
+  verified: boolean;
+  verified_at: string | null;
+  dns_record_name: string;
+  dns_record_value: string;
+  http_url: string;
+  http_body: string;
 }
 
 export interface CategoryStats {

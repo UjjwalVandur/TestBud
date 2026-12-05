@@ -25,7 +25,7 @@ TestBud is a portfolio-grade, production-style platform built entirely on free-t
 
 ## Requirements
 
-- Go 1.25 or newer (see `go.mod`)
+- Go 1.26 or newer (see `go.mod`)
 - Node.js 20+ (frontend)
 - PostgreSQL database (e.g. Neon free-tier, 1 branch)
 
@@ -43,7 +43,7 @@ AUTO_MIGRATE=true
 ```
 
 > [!IMPORTANT]
-> Always use Neon's pooled Postgres URL with `sslmode=require`. On startup, GORM auto-migrates all tables: `users`, `schemas`, `endpoints`, `test_cases`, `executions`, and `coverage_reports`.
+> Always use Neon's pooled Postgres URL with `sslmode=require`. With `AUTO_MIGRATE=true`, the server applies the versioned SQL migrations in `internal/database/migrations` (goose) on startup. The baseline migration matches the schema the earlier GORM AutoMigrate created, so existing databases upgrade in place.
 
 | Variable | Required | Description |
 |---|---|---|
@@ -53,6 +53,7 @@ AUTO_MIGRATE=true
 | `AUTO_MIGRATE` | No (default `true`) | Run GORM auto-migration on startup. |
 | `CORS_ORIGINS` | Production | Comma-separated allowed origins. Must be `https://` in production. |
 | `CLERK_SECRET_KEY` | Production | Enables Clerk JWT auth for the dashboard. |
+| `TARGET_POLICY` | No (default `strict` in production, `permissive` otherwise) | `strict`: public, verified targets only (required in production). `permissive`: any http(s) target, for local development. |
 
 Configuration is validated at startup and the server refuses to boot with an invalid config. Real environment variables take precedence over `.env`. In production the demo user is **never** seeded (both the Docker entrypoint and `cmd/seed` enforce this).
 
@@ -107,6 +108,10 @@ Run all unit and integration tests across the codebase:
 
 ```bash
 go test ./... -count=1
+
+# Include Postgres integration tests (repositories + migrations):
+docker run -d --name testbud-pg -p 55432:5432 -e POSTGRES_USER=testbud -e POSTGRES_PASSWORD=testbud postgres:16-alpine
+TEST_DATABASE_URL="postgres://testbud:testbud@localhost:55432/postgres?sslmode=disable" go test ./... -count=1
 ```
 
 ### Starting the Server
@@ -120,8 +125,42 @@ go run ./cmd/api
 ## API Endpoints
 
 All `/api/*` endpoints require authentication, using one of:
-- `X-API-Key: <your-key>` header (CLI / programmatic access)
+- `X-API-Key: <your-key>` header (CLI / programmatic access). Create keys in the dashboard **Settings** page or via `POST /api/keys`; only a SHA-256 hash is stored.
 - `Authorization: Bearer <clerk-session-jwt>` header (web dashboard; requires `CLERK_SECRET_KEY` on the backend)
+
+**Tenancy.** Every schema belongs to a project, and every project has exactly one owner. Any resource outside your projects returns `404`, exactly as a missing one would.
+
+**Errors.** Every error response has the shape `{"error": "<message>", "code": "<stable_code>"}`. For example: `schema_not_found`, `target_not_verified`, `target_not_allowed`, `run_in_progress`, `daily_run_limit`, `rate_limited`. Internal errors return `500` with `internal_error` and never include internal details.
+
+**Limits (per account).** 10 projects, 50 schema versions per project, 500 endpoints per schema, 5,000 test cases per run, 50 runs per 24 h, one run at a time, 10 verified targets per project, 10 API keys. On top of these there is a rate limit of 10 requests/s with bursts of 40.
+
+**Target policy.** With `TARGET_POLICY=strict` (required in production), runs may only reach public IP addresses. The target host must also be verified for the project first (see *Projects & target verification* below). The address check runs after DNS resolution, and redirects are not followed. `permissive` allows any http(s) target, including localhost, and is meant for local development only.
+
+### Projects & target verification
+
+```bash
+# Create / list projects
+curl -X POST http://localhost:8080/api/projects -H "X-API-Key: $KEY" -H "Content-Type: application/json" -d '{"name":"Payments API"}'
+curl http://localhost:8080/api/projects -H "X-API-Key: $KEY"
+
+# Register a host for verification. The response includes the DNS TXT record and the HTTPS file to publish.
+curl -X POST http://localhost:8080/api/projects/$PROJECT/targets -H "X-API-Key: $KEY" -H "Content-Type: application/json" -d '{"host":"api.example.com"}'
+
+# After publishing either proof:
+curl -X POST http://localhost:8080/api/projects/$PROJECT/targets/$TARGET/verify -H "X-API-Key: $KEY"
+```
+
+You can prove ownership of a host in either of two ways:
+- a TXT record at `_testbud-verify.<host>` with the value `testbud-verify=<token>`;
+- `https://<host>/.well-known/testbud-verify.txt` returning the token.
+
+### API keys
+
+```bash
+curl -X POST http://localhost:8080/api/keys -H "X-API-Key: $KEY" -H "Content-Type: application/json" -d '{"name":"GitHub Actions"}'  # returns the key ONCE
+curl http://localhost:8080/api/keys -H "X-API-Key: $KEY"
+curl -X DELETE http://localhost:8080/api/keys/$KEY_ID -H "X-API-Key: $KEY"
+```
 
 ### 1. Health Check
 Checks server viability.
@@ -159,8 +198,10 @@ curl -X POST http://localhost:8080/api/schemas/00000000-0000-0000-0000-000000000
   }'
 ```
 
+Each request creates a **run**. The response includes `run_id` and `status` (`completed` or `failed`). List a schema's runs with `GET /api/schemas/:id/runs`, and one run's results with `GET /api/schemas/:id/executions?run_id=<run_id>`.
+
 #### JSON Payload Attributes:
-- `target_url` (string, required): The root URL of the target API instance being tested.
+- `target_url` (string, required): The root URL of the target API instance being tested. Under the strict target policy its host must be verified for the schema's project.
 - `auth_headers` (object, optional): Default/valid headers supplied to standard authenticated routes.
 - `alt_auth_headers` (object, optional): Alternative headers supplied to check cross-user authorization boundaries (e.g. User B's token sent to check User A's endpoints to expect `403 Forbidden`).
 

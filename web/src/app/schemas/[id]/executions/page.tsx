@@ -3,8 +3,15 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { listExecutions, triggerExecution } from "@/lib/api";
-import type { ExecutionListResult, ExecutionRunResult } from "@/lib/types";
+import {
+  ApiError,
+  addTarget,
+  getSchemaDetail,
+  listExecutions,
+  triggerExecution,
+  verifyTarget,
+} from "@/lib/api";
+import type { ExecutionListResult, ExecutionRunResult, TargetItem } from "@/lib/types";
 
 export default function ExecutionsPage() {
   const params = useParams();
@@ -20,6 +27,11 @@ export default function ExecutionsPage() {
   const [altAuthHeaders, setAltAuthHeaders] = useState("");
   const [running, setRunning] = useState(false);
   const [runResult, setRunResult] = useState<ExecutionRunResult | null>(null);
+
+  // Target ownership verification (required when the server runs in strict mode).
+  const [pendingTarget, setPendingTarget] = useState<{ projectId: string; target: TargetItem } | null>(null);
+  const [verifying, setVerifying] = useState(false);
+  const [verifyError, setVerifyError] = useState("");
 
   function refresh(isInitial = false) {
     if (!isInitial) setLoading(true);
@@ -53,11 +65,43 @@ export default function ExecutionsPage() {
       );
       setRunResult(result);
       setShowTrigger(false);
+      setPendingTarget(null);
       refresh();
     } catch (ex: unknown) {
-      setError((ex as Error).message);
+      if (ex instanceof ApiError && ex.code === "target_not_verified") {
+        await startVerification();
+      } else {
+        setError((ex as Error).message);
+      }
     } finally {
       setRunning(false);
+    }
+  }
+
+  // Registers the target host with the schema's project and shows how to prove ownership.
+  async function startVerification() {
+    try {
+      const schema = await getSchemaDetail(schemaId);
+      const target = await addTarget(schema.project_id, targetUrl);
+      setPendingTarget({ projectId: schema.project_id, target });
+      setVerifyError("");
+      setShowTrigger(false);
+    } catch (ex: unknown) {
+      setError((ex as Error).message);
+    }
+  }
+
+  async function handleVerify() {
+    if (!pendingTarget) return;
+    setVerifying(true);
+    setVerifyError("");
+    try {
+      const target = await verifyTarget(pendingTarget.projectId, pendingTarget.target.id);
+      setPendingTarget({ ...pendingTarget, target });
+    } catch (ex: unknown) {
+      setVerifyError((ex as Error).message);
+    } finally {
+      setVerifying(false);
     }
   }
 
@@ -100,8 +144,70 @@ export default function ExecutionsPage() {
 
       {runResult && (
         <div className="mb-6 rounded-xl bg-[var(--accent-emerald)]/10 border border-[var(--accent-emerald)]/20 px-5 py-4 text-sm text-[var(--accent-emerald)]">
-          Execution complete — {runResult.passed} passed, {runResult.failed}{" "}
+          Run {runResult.status}: {runResult.passed} passed, {runResult.failed}{" "}
           failed out of {runResult.total} test cases.
+        </div>
+      )}
+
+      {pendingTarget && (
+        <div className="glass-card mb-6 p-6">
+          {pendingTarget.target.verified ? (
+            <div className="flex items-center justify-between gap-4">
+              <p className="text-sm text-[var(--accent-emerald)]">
+                <strong>{pendingTarget.target.host}</strong> is verified. You can run tests against it now.
+              </p>
+              <button
+                onClick={() => {
+                  setPendingTarget(null);
+                  setShowTrigger(true);
+                }}
+                className="btn-primary whitespace-nowrap"
+              >
+                Run tests
+              </button>
+            </div>
+          ) : (
+            <>
+              <h2 className="mb-1 text-base font-semibold">
+                Verify that you own {pendingTarget.target.host}
+              </h2>
+              <p className="mb-4 text-sm text-[var(--text-secondary)]">
+                TestBud only sends test traffic, including security probes, to hosts your project has proven it
+                controls. Use either method below, then click Verify.
+              </p>
+              <div className="mb-4 grid gap-4 md:grid-cols-2">
+                <div className="rounded-lg border border-[var(--border-subtle)] p-4">
+                  <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    Option 1: DNS TXT record
+                  </p>
+                  <p className="text-xs text-[var(--text-secondary)]">Name</p>
+                  <p className="mb-2 break-all font-mono text-xs">{pendingTarget.target.dns_record_name}</p>
+                  <p className="text-xs text-[var(--text-secondary)]">Value</p>
+                  <p className="break-all font-mono text-xs">{pendingTarget.target.dns_record_value}</p>
+                </div>
+                <div className="rounded-lg border border-[var(--border-subtle)] p-4">
+                  <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    Option 2: HTTPS file
+                  </p>
+                  <p className="text-xs text-[var(--text-secondary)]">Serve at</p>
+                  <p className="mb-2 break-all font-mono text-xs">{pendingTarget.target.http_url}</p>
+                  <p className="text-xs text-[var(--text-secondary)]">With body</p>
+                  <p className="break-all font-mono text-xs">{pendingTarget.target.http_body}</p>
+                </div>
+              </div>
+              {verifyError && (
+                <p className="mb-3 text-sm text-[var(--accent-rose)]">{verifyError}</p>
+              )}
+              <div className="flex justify-end gap-3">
+                <button onClick={() => setPendingTarget(null)} className="btn-secondary">
+                  Cancel
+                </button>
+                <button onClick={handleVerify} disabled={verifying} className="btn-primary">
+                  {verifying ? "Checking…" : "Verify"}
+                </button>
+              </div>
+            </>
+          )}
         </div>
       )}
 

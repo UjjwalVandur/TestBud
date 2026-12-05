@@ -24,8 +24,12 @@ func (f *fakeExecutionService) ExecuteSchemaTests(_ context.Context, _ service.E
 	return service.ExecutionRunResult{}, nil
 }
 
-func (f *fakeExecutionService) ListExecutions(_ context.Context, _ uuid.UUID) (*service.ExecutionListResult, error) {
+func (f *fakeExecutionService) ListExecutions(_ context.Context, _, _, _ uuid.UUID) (*service.ExecutionListResult, error) {
 	return f.result, f.err
+}
+
+func (f *fakeExecutionService) ListRuns(_ context.Context, _, _ uuid.UUID) ([]service.RunItem, error) {
+	return nil, f.err
 }
 
 func TestExecutionHandlerList(t *testing.T) {
@@ -70,7 +74,7 @@ func TestExecutionHandlerList(t *testing.T) {
 			handler := NewExecutionHandler(tt.lister)
 			router.GET("/api/schemas/:id/executions", handler.List)
 
-			req := httptest.NewRequest(http.MethodGet, "/api/schemas/"+tt.id+"/executions", nil)
+			req := authed(httptest.NewRequest(http.MethodGet, "/api/schemas/"+tt.id+"/executions", nil))
 			rec := httptest.NewRecorder()
 			router.ServeHTTP(rec, req)
 

@@ -29,6 +29,9 @@ type ExecutionRepository interface {
 	// endpoints of the given schema. Preloads TestCase for category context.
 	// Used by the dashboard execution history view.
 	GetExecutionsBySchemaID(ctx context.Context, schemaID uuid.UUID) ([]models.Execution, error)
+
+	// GetExecutionsByRunID loads the executions of a single run, preloading TestCase.
+	GetExecutionsByRunID(ctx context.Context, runID uuid.UUID) ([]models.Execution, error)
 }
 
 // GormExecutionRepository implements ExecutionRepository via GORM.
@@ -87,6 +90,19 @@ func (r *GormExecutionRepository) GetExecutionsBySchemaID(ctx context.Context, s
 		Order("executions.ran_at DESC").
 		Find(&executions).Error; err != nil {
 		return nil, fmt.Errorf("get executions by schema id: %w", err)
+	}
+	return executions, nil
+}
+
+// GetExecutionsByRunID loads all executions of one run, newest first.
+func (r *GormExecutionRepository) GetExecutionsByRunID(ctx context.Context, runID uuid.UUID) ([]models.Execution, error) {
+	var executions []models.Execution
+	if err := r.db.WithContext(ctx).
+		Preload("TestCase").
+		Where("run_id = ?", runID).
+		Order("ran_at DESC").
+		Find(&executions).Error; err != nil {
+		return nil, fmt.Errorf("get executions by run id: %w", err)
 	}
 	return executions, nil
 }

@@ -32,17 +32,21 @@ Wait ~30 seconds for all services to become healthy. You can check with:
 docker compose ps
 ```
 
-A demo user is automatically created on startup:
+In development (`APP_ENV=development`, the compose default) a demo user is seeded for CLI/API use:
 - **API Key:** `testbud-demo-key-2026`
+- **Project:** `Demo Petstore` (`00000000-0000-0000-0000-000000000001`)
+
+The compose stack runs with `TARGET_POLICY=permissive` (the development default), so tests may target the
+`mock-target` container without domain verification. Production uses `strict`: only public hosts whose
+ownership the project has verified via DNS TXT record or a `/.well-known/testbud-verify.txt` file.
 
 ---
 
-## Step 2: Configure the Dashboard
+## Step 2: Sign In to the Dashboard
 
-1. Open **http://localhost:3000** in your browser.
-2. Click the **⚙ Settings** icon in the top-right corner.
-3. Enter the API key: `testbud-demo-key-2026`
-4. Click **Save**.
+1. Set `CLERK_SECRET_KEY` and `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` (from your Clerk dev instance) before `docker compose up`.
+2. Open **http://localhost:3000** and sign in. Your TestBud user is created on first sign-in.
+3. Optional: open **Settings** to create an API key for the CLI. It is shown once; TestBud stores only a hash.
 
 ---
 
@@ -51,7 +55,7 @@ A demo user is automatically created on startup:
 1. Navigate to the **Schemas** page.
 2. Click **+ Upload Schema**.
 3. Fill in:
-   - **Project ID:** `11111111-1111-1111-1111-111111111111`
+   - **Project:** choose **+ New project…** and name it `Petstore`
    - **Version:** `1.0.0`
 4. Drag and drop `examples/petstore-v1.yaml` into the file dropzone.
 5. Click **Upload**.
@@ -71,7 +75,7 @@ You'll see the schema appear with 4 endpoints. Click into it to see:
 4. Click **Execute**.
 
 The concurrent execution engine fires all generated test cases against the mock server. You'll see:
-- **Pass rate progress bar** (expect ~70-85% — some negative/boundary tests will correctly fail)
+- **Pass rate progress bar** (some negative/boundary tests fail against the mock today; the generator overhaul in Phase 2 makes expectations spec-driven)
 - **Execution log table** with pass/fail status, expected vs actual status codes, and response times
 
 ---
@@ -90,7 +94,7 @@ The concurrent execution engine fires all generated test cases against the mock 
 ## Step 6: Regression Detection
 
 1. Go back to **Schemas** and upload a second schema:
-   - **Project ID:** `11111111-1111-1111-1111-111111111111` (same project!)
+   - **Project:** `Petstore` (same project!)
    - **Version:** `2.0.0`
    - **File:** `examples/petstore-v2.yaml`
 2. Open the new schema and click **🔀 Regression**.
@@ -110,12 +114,15 @@ Run the CLI from your terminal (outside Docker):
 go run ./cmd/cli \
   --api-url http://localhost:8080 \
   --api-key testbud-demo-key-2026 \
-  --project-id 22222222-2222-2222-2222-222222222222 \
+  --project-id 00000000-0000-0000-0000-000000000001 \
   --version "cli-test" \
   --schema-file examples/petstore-v1.yaml \
-  --target-url http://localhost:8090 \
+  --target-url http://mock-target:8090 \
   --fail-threshold 70
 ```
+
+The target URL is resolved by the backend container, hence `mock-target` rather than `localhost`.
+The CLI gates only on the run it just triggered (via `run_id`).
 
 You'll see formatted output with:
 - Upload confirmation

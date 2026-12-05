@@ -23,7 +23,7 @@ type fakeCoverageReporter struct {
 	err    error
 }
 
-func (f *fakeCoverageReporter) GetCoverageReport(_ context.Context, _ uuid.UUID) (*service.CoverageReportResult, error) {
+func (f *fakeCoverageReporter) GetCoverageReport(_ context.Context, _, _ uuid.UUID) (*service.CoverageReportResult, error) {
 	return f.result, f.err
 }
 
@@ -37,7 +37,7 @@ func TestCoverageHandler_InvalidUUID(t *testing.T) {
 	c, _ := gin.CreateTestContext(w)
 
 	c.Params = gin.Params{{Key: "id", Value: "not-a-uuid"}}
-	c.Request = httptest.NewRequest(http.MethodGet, "/api/schemas/not-a-uuid/coverage", nil)
+	c.Request = authed(httptest.NewRequest(http.MethodGet, "/api/schemas/not-a-uuid/coverage", nil))
 
 	handler.Get(c)
 
@@ -70,7 +70,7 @@ func TestCoverageHandler_Success(t *testing.T) {
 	c, _ := gin.CreateTestContext(w)
 
 	c.Params = gin.Params{{Key: "id", Value: schemaID.String()}}
-	c.Request = httptest.NewRequest(http.MethodGet, "/api/schemas/"+schemaID.String()+"/coverage", nil)
+	c.Request = authed(httptest.NewRequest(http.MethodGet, "/api/schemas/"+schemaID.String()+"/coverage", nil))
 
 	handler.Get(c)
 
@@ -111,7 +111,7 @@ func TestCoverageHandler_ServiceError(t *testing.T) {
 
 	schemaID := uuid.New()
 	c.Params = gin.Params{{Key: "id", Value: schemaID.String()}}
-	c.Request = httptest.NewRequest(http.MethodGet, "/api/schemas/"+schemaID.String()+"/coverage", nil)
+	c.Request = authed(httptest.NewRequest(http.MethodGet, "/api/schemas/"+schemaID.String()+"/coverage", nil))
 
 	handler.Get(c)
 

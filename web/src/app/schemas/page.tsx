@@ -2,8 +2,10 @@
 
 import { useEffect, useState, useCallback } from "react";
 import Link from "next/link";
-import { listSchemas, uploadSchema } from "@/lib/api";
-import type { SchemaListItem } from "@/lib/types";
+import { createProject, listProjects, listSchemas, uploadSchema } from "@/lib/api";
+import type { Project, SchemaListItem } from "@/lib/types";
+
+const NEW_PROJECT = "__new__";
 
 export default function SchemasPage() {
   const [schemas, setSchemas] = useState<SchemaListItem[]>([]);
@@ -12,7 +14,9 @@ export default function SchemasPage() {
   const [showUpload, setShowUpload] = useState(false);
 
   // Upload state
+  const [projects, setProjects] = useState<Project[]>([]);
   const [projectId, setProjectId] = useState("");
+  const [newProjectName, setNewProjectName] = useState("");
   const [version, setVersion] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -25,7 +29,17 @@ export default function SchemasPage() {
       .then(setSchemas)
       .catch((e: Error) => setError(e.message))
       .finally(() => setLoading(false));
+    listProjects()
+      .then((ps) => {
+        setProjects(ps);
+        // Default the upload form to the first project, or to "new project".
+        setProjectId((current) => current || (ps[0]?.id ?? NEW_PROJECT));
+      })
+      .catch((e: Error) => setError(e.message));
   }, []);
+
+  const projectName = (id: string) =>
+    projects.find((p) => p.id === id)?.name ?? `${id.slice(0, 8)}…`;
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -38,9 +52,15 @@ export default function SchemasPage() {
     setUploading(true);
     setUploadErr("");
     try {
-      await uploadSchema(projectId, version, file);
+      let targetProjectId = projectId;
+      if (projectId === NEW_PROJECT) {
+        const created = await createProject(newProjectName);
+        targetProjectId = created.id;
+      }
+      await uploadSchema(targetProjectId, version, file);
       setShowUpload(false);
-      setProjectId("");
+      setProjectId(targetProjectId);
+      setNewProjectName("");
       setVersion("");
       setFile(null);
       refresh();
@@ -89,16 +109,38 @@ export default function SchemasPage() {
             <form onSubmit={handleUploadSubmit} className="flex flex-col gap-4">
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
-                  Project ID
+                  Project
                 </label>
-                <input
+                <select
                   required
                   value={projectId}
                   onChange={(e) => setProjectId(e.target.value)}
-                  placeholder="UUID of the project"
                   className="w-full"
-                />
+                >
+                  {projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                  <option value={NEW_PROJECT}>+ New project…</option>
+                </select>
               </div>
+
+              {projectId === NEW_PROJECT && (
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
+                    New project name
+                  </label>
+                  <input
+                    required
+                    value={newProjectName}
+                    onChange={(e) => setNewProjectName(e.target.value)}
+                    placeholder="e.g. Payments API"
+                    maxLength={100}
+                    className="w-full"
+                  />
+                </div>
+              )}
 
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
@@ -208,7 +250,7 @@ export default function SchemasPage() {
                       v{s.version}
                     </p>
                     <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                      OpenAPI {s.openapi_version}
+                      {projectName(s.project_id)} · OpenAPI {s.openapi_version}
                     </p>
                   </div>
                   <span className="rounded-lg bg-[var(--accent-blue)]/10 px-3 py-1 text-xs font-bold text-[var(--accent-blue)]">

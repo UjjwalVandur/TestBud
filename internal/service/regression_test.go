@@ -37,9 +37,9 @@ func (f *fakeRegSchemaRepo) FindPredecessorSchema(_ context.Context, _ uuid.UUID
 func TestGetRegressionReport_SchemaNotFound(t *testing.T) {
 	svc := NewRegressionService(&fakeRegSchemaRepo{
 		findByIDResult: nil,
-	}, slog.Default())
+	}, ownedBy(testUser), slog.Default())
 
-	_, err := svc.GetRegressionReport(context.Background(), uuid.New())
+	_, err := svc.GetRegressionReport(context.Background(), testUser, uuid.New())
 	if !errors.Is(err, ErrSchemaNotFound) {
 		t.Fatalf("expected ErrSchemaNotFound, got %v", err)
 	}
@@ -60,9 +60,9 @@ func TestGetRegressionReport_NoPredecessor_AllAdded(t *testing.T) {
 			},
 		},
 		predecessorResult: nil,
-	}, slog.Default())
+	}, ownedBy(testUser), slog.Default())
 
-	report, err := svc.GetRegressionReport(context.Background(), targetID)
+	report, err := svc.GetRegressionReport(context.Background(), testUser, targetID)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -117,9 +117,9 @@ func TestGetRegressionReport_FullDiff(t *testing.T) {
 				{ID: uuid.New(), Method: "PUT", Path: "/pets/{id}", AuthRequired: false, ParametersJSON: datatypes.JSON(`[{"name":"id"}]`), RequestSchemaJSON: datatypes.JSON(`{}`), ResponseSchemaJSON: datatypes.JSON(`{}`)},
 			},
 		},
-	}, slog.Default())
+	}, ownedBy(testUser), slog.Default())
 
-	report, err := svc.GetRegressionReport(context.Background(), targetID)
+	report, err := svc.GetRegressionReport(context.Background(), testUser, targetID)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -162,10 +162,17 @@ func TestGetRegressionReport_FullDiff(t *testing.T) {
 func TestGetRegressionReport_FindByIDError(t *testing.T) {
 	svc := NewRegressionService(&fakeRegSchemaRepo{
 		findByIDErr: errors.New("db error"),
-	}, slog.Default())
+	}, ownedBy(testUser), slog.Default())
 
-	_, err := svc.GetRegressionReport(context.Background(), uuid.New())
+	_, err := svc.GetRegressionReport(context.Background(), testUser, uuid.New())
 	if err == nil {
 		t.Fatal("expected error, got nil")
+	}
+}
+
+func TestGetRegressionReport_OtherTenant(t *testing.T) {
+	svc := NewRegressionService(&fakeRegSchemaRepo{}, ownedBy(uuid.New()), slog.Default())
+	if _, err := svc.GetRegressionReport(context.Background(), testUser, uuid.New()); !errors.Is(err, ErrSchemaNotFound) {
+		t.Fatalf("err = %v, want ErrSchemaNotFound", err)
 	}
 }

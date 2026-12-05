@@ -19,6 +19,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,6 +43,7 @@ type uploadResult struct {
 }
 
 type executeResult struct {
+	RunID    string `json:"run_id"`
 	SchemaID string `json:"schema_id"`
 	Total    int    `json:"total"`
 	Passed   int    `json:"passed"`
@@ -73,6 +75,7 @@ type executionListResult struct {
 
 type errorResponse struct {
 	Error string `json:"error"`
+	Code  string `json:"code"`
 }
 
 // ---------- Config ----------
@@ -259,8 +262,13 @@ func stepExecute(cfg config, schemaID string) (*executeResult, error) {
 	return &result, nil
 }
 
-func stepFetchDetails(cfg config, schemaID string) (*executionListResult, error) {
+// stepFetchDetails loads the executions of one run (not the schema's whole
+// history), so the pass rate gates on exactly the tests this CLI invocation ran.
+func stepFetchDetails(cfg config, schemaID, runID string) (*executionListResult, error) {
 	url := strings.TrimRight(cfg.apiURL, "/") + "/api/schemas/" + schemaID + "/executions"
+	if runID != "" {
+		url += "?run_id=" + neturl.QueryEscape(runID)
+	}
 	data, status, err := apiRequest(http.MethodGet, url, cfg.apiKey, nil, "")
 	if err != nil {
 		return nil, err
@@ -353,7 +361,7 @@ func run(args []string, stdout io.Writer, stderr io.Writer) int {
 
 	// Step 3: Fetch detailed results.
 	fmt.Fprintf(stdout, "→ Fetching detailed results…\n")
-	details, err := stepFetchDetails(cfg, upload.SchemaID)
+	details, err := stepFetchDetails(cfg, upload.SchemaID, execResult.RunID)
 	if err != nil {
 		fmt.Fprintf(stderr, "Error: %v\n", err)
 		return exitInfra

@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/UjjwalVandur/TestBud/internal/api/middleware"
-	"github.com/UjjwalVandur/TestBud/internal/models"
 	"github.com/UjjwalVandur/TestBud/internal/service"
 )
 
@@ -44,25 +43,12 @@ func (f *fakeSchemaService) ListSchemas(_ context.Context, _ uuid.UUID, _ uuid.U
 	return f.listResult, f.listErr
 }
 
-func (f *fakeSchemaService) GetSchemaDetail(_ context.Context, _ uuid.UUID) (*service.SchemaDetailResult, error) {
+func (f *fakeSchemaService) GetSchemaDetail(_ context.Context, _, _ uuid.UUID) (*service.SchemaDetailResult, error) {
 	return f.detailResult, f.detailErr
 }
 
-func (f *fakeSchemaService) GetTestCasesByEndpoint(_ context.Context, _ uuid.UUID) ([]service.TestCaseDetail, error) {
+func (f *fakeSchemaService) GetTestCasesByEndpoint(_ context.Context, _, _ uuid.UUID) ([]service.TestCaseDetail, error) {
 	return nil, nil
-}
-
-// fakeUserLookup stubs the middleware.UserLookup interface for testing.
-type fakeUserLookup struct {
-	userID uuid.UUID
-}
-
-func (f fakeUserLookup) FindUserIDByAPIKey(_ context.Context, _ string) (uuid.UUID, error) {
-	return f.userID, nil
-}
-
-func (f fakeUserLookup) GetOrCreateUserByClerkID(_ context.Context, _ string, _ string) (*models.User, error) {
-	return &models.User{ID: f.userID}, nil
 }
 
 func TestSchemaHandlerUpload(t *testing.T) {
@@ -124,10 +110,36 @@ func TestSchemaHandlerUpload(t *testing.T) {
 			},
 			fileName:   "openapi.json",
 			fileBody:   `{}`,
-			uploader:   &fakeSchemaService{err: errors.New("parse failed")},
+			uploader:   &fakeSchemaService{err: service.Invalid("invalid schema: parse failed")},
 			apiKey:     "test-key",
 			userID:     authenticatedUserID,
 			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name: "project owned by someone else returns 404",
+			form: map[string]string{
+				"project_id": projectID.String(),
+				"version":    "1.0.0",
+			},
+			fileName:   "openapi.json",
+			fileBody:   `{}`,
+			uploader:   &fakeSchemaService{err: service.NotFound("project")},
+			apiKey:     "test-key",
+			userID:     authenticatedUserID,
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name: "internal error returns 500 without details",
+			form: map[string]string{
+				"project_id": projectID.String(),
+				"version":    "1.0.0",
+			},
+			fileName:   "openapi.json",
+			fileBody:   `{}`,
+			uploader:   &fakeSchemaService{err: errors.New("pq: connection refused to 10.0.0.3")},
+			apiKey:     "test-key",
+			userID:     authenticatedUserID,
+			wantStatus: http.StatusInternalServerError,
 		},
 		{
 			name: "missing api key returns 401",
@@ -151,7 +163,7 @@ func TestSchemaHandlerUpload(t *testing.T) {
 
 			lookup := fakeUserLookup{userID: tt.userID}
 			api := router.Group("/api")
-			api.Use(middleware.AuthMiddleware(lookup, ""))
+			api.Use(middleware.AuthMiddleware(lookup, nil))
 			api.POST("/schemas", NewSchemaHandler(tt.uploader).Upload)
 
 			body, contentType := multipartBody(t, tt.form, tt.fileName, tt.fileBody)
@@ -166,6 +178,9 @@ func TestSchemaHandlerUpload(t *testing.T) {
 
 			if rec.Code != tt.wantStatus {
 				t.Fatalf("status = %d, want %d, body = %s", rec.Code, tt.wantStatus, rec.Body.String())
+			}
+			if tt.wantStatus == http.StatusInternalServerError && bytes.Contains(rec.Body.Bytes(), []byte("10.0.0.3")) {
+				t.Fatalf("internal error details leaked to client: %s", rec.Body.String())
 			}
 			if tt.wantStatus == http.StatusCreated {
 				var response service.UploadSchemaResult
@@ -265,7 +280,7 @@ func TestSchemaHandlerList(t *testing.T) {
 			router := gin.New()
 			lookup := fakeUserLookup{userID: tt.userID}
 			api := router.Group("/api")
-			api.Use(middleware.AuthMiddleware(lookup, ""))
+			api.Use(middleware.AuthMiddleware(lookup, nil))
 			api.GET("/schemas", NewSchemaHandler(tt.lister).List)
 
 			req := httptest.NewRequest(http.MethodGet, "/api/schemas"+tt.query, nil)
@@ -324,7 +339,7 @@ func TestSchemaHandlerGetByID(t *testing.T) {
 			router := gin.New()
 			lookup := fakeUserLookup{userID: authenticatedUserID}
 			api := router.Group("/api")
-			api.Use(middleware.AuthMiddleware(lookup, ""))
+			api.Use(middleware.AuthMiddleware(lookup, nil))
 			api.GET("/schemas/:id", NewSchemaHandler(tt.lister).GetByID)
 
 			req := httptest.NewRequest(http.MethodGet, "/api/schemas/"+tt.id, nil)

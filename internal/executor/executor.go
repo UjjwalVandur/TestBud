@@ -13,6 +13,7 @@ import (
 
 	"github.com/UjjwalVandur/TestBud/internal/generator"
 	"github.com/UjjwalVandur/TestBud/internal/models"
+	"github.com/UjjwalVandur/TestBud/internal/netguard"
 )
 
 const (
@@ -35,10 +36,12 @@ type Executor struct {
 	client *http.Client
 }
 
-// NewExecutor creates an Executor with the default HTTP client timeout.
-func NewExecutor() *Executor {
+// NewExecutor creates an Executor whose outbound requests are restricted by
+// the given network policy (see package netguard). Redirects are not followed,
+// so a test observes the target's actual response status.
+func NewExecutor(policy netguard.Policy) *Executor {
 	return &Executor{
-		client: &http.Client{Timeout: defaultTimeout},
+		client: policy.NewHTTPClient(defaultTimeout),
 	}
 }
 
@@ -71,7 +74,17 @@ func (e *Executor) executeSingle(ctx context.Context, input ExecutionInput, payl
 	elapsed := time.Since(start).Milliseconds()
 
 	if err != nil {
-		// Network errors count as failures. Record with status 0.
+		// A policy-blocked destination is not a test failure but a refused
+		// run: surface it so the caller can abort instead of recording it.
+		if netguard.IsBlocked(err) {
+			return models.Execution{}, fmt.Errorf("send request: %w", err)
+		}
+		// The run was cancelled (client gone, or aborted after a blocked
+		// destination): this request has no meaningful result to record.
+		if ctx.Err() != nil {
+			return models.Execution{}, fmt.Errorf("send request: %w", ctx.Err())
+		}
+		// Other network errors count as failures. Record with status 0.
 		return models.Execution{
 			TestCaseID:   input.TestCase.ID,
 			ActualStatus: 0,

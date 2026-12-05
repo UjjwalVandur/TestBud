@@ -8,17 +8,85 @@ import (
 	"gorm.io/gorm"
 )
 
+// Table structure is owned by the SQL migrations in internal/database/migrations;
+// the gorm tags here only describe columns for queries.
+
 type User struct {
 	ID        uuid.UUID `gorm:"type:uuid;primaryKey"`
-	Email     string    `gorm:"uniqueIndex;not null"`
-	ClerkID   string    `gorm:"uniqueIndex;not null"`
+	Email     string    `gorm:"not null"`
+	ClerkID   string    `gorm:"not null"`
 	CreatedAt time.Time `gorm:"not null"`
-	APIKey    string    `gorm:"uniqueIndex;not null"`
 }
 
 func (u *User) BeforeCreate(_ *gorm.DB) error {
 	if u.ID == uuid.Nil {
 		u.ID = uuid.New()
+	}
+	if u.CreatedAt.IsZero() {
+		u.CreatedAt = time.Now().UTC()
+	}
+	return nil
+}
+
+// APIKey is a hashed credential for CLI / programmatic access. The plaintext
+// key is shown to the user exactly once, at creation.
+type APIKey struct {
+	ID         uuid.UUID  `gorm:"type:uuid;primaryKey"`
+	UserID     uuid.UUID  `gorm:"type:uuid;not null"`
+	Name       string     `gorm:"not null"`
+	Prefix     string     `gorm:"not null"`
+	KeyHash    string     `gorm:"not null"`
+	CreatedAt  time.Time  `gorm:"not null"`
+	LastUsedAt *time.Time `gorm:""`
+	RevokedAt  *time.Time `gorm:""`
+}
+
+func (APIKey) TableName() string { return "api_keys" }
+
+func (k *APIKey) BeforeCreate(_ *gorm.DB) error {
+	if k.ID == uuid.Nil {
+		k.ID = uuid.New()
+	}
+	if k.CreatedAt.IsZero() {
+		k.CreatedAt = time.Now().UTC()
+	}
+	return nil
+}
+
+// Project groups schema versions and verified targets. It is owned by exactly one user.
+type Project struct {
+	ID        uuid.UUID `gorm:"type:uuid;primaryKey"`
+	OwnerID   uuid.UUID `gorm:"type:uuid;not null"`
+	Name      string    `gorm:"not null"`
+	CreatedAt time.Time `gorm:"not null"`
+}
+
+func (p *Project) BeforeCreate(_ *gorm.DB) error {
+	if p.ID == uuid.Nil {
+		p.ID = uuid.New()
+	}
+	if p.CreatedAt.IsZero() {
+		p.CreatedAt = time.Now().UTC()
+	}
+	return nil
+}
+
+// TargetDomain is a host a project has (or is trying to) prove ownership of.
+type TargetDomain struct {
+	ID         uuid.UUID  `gorm:"type:uuid;primaryKey"`
+	ProjectID  uuid.UUID  `gorm:"type:uuid;not null"`
+	Host       string     `gorm:"not null"`
+	Token      string     `gorm:"not null"`
+	VerifiedAt *time.Time `gorm:""`
+	CreatedAt  time.Time  `gorm:"not null"`
+}
+
+func (t *TargetDomain) BeforeCreate(_ *gorm.DB) error {
+	if t.ID == uuid.Nil {
+		t.ID = uuid.New()
+	}
+	if t.CreatedAt.IsZero() {
+		t.CreatedAt = time.Now().UTC()
 	}
 	return nil
 }
@@ -99,13 +167,48 @@ func (tc *TestCase) BeforeCreate(_ *gorm.DB) error {
 	return nil
 }
 
+// RunStatus is the lifecycle state of a Run.
+type RunStatus string
+
+const (
+	RunStatusRunning   RunStatus = "running"
+	RunStatusCompleted RunStatus = "completed"
+	RunStatusFailed    RunStatus = "failed"
+)
+
+// Run groups the executions produced by one execution request for a schema.
+type Run struct {
+	ID          uuid.UUID  `gorm:"type:uuid;primaryKey"`
+	SchemaID    uuid.UUID  `gorm:"type:uuid;not null"`
+	TriggeredBy uuid.UUID  `gorm:"type:uuid;not null"`
+	TargetURL   string     `gorm:"not null"`
+	Status      RunStatus  `gorm:"type:varchar(20);not null"`
+	Total       int        `gorm:"not null"`
+	Passed      int        `gorm:"not null"`
+	Failed      int        `gorm:"not null"`
+	Error       string     `gorm:"not null"`
+	StartedAt   time.Time  `gorm:"not null"`
+	FinishedAt  *time.Time `gorm:""`
+}
+
+func (r *Run) BeforeCreate(_ *gorm.DB) error {
+	if r.ID == uuid.Nil {
+		r.ID = uuid.New()
+	}
+	if r.StartedAt.IsZero() {
+		r.StartedAt = time.Now().UTC()
+	}
+	return nil
+}
+
 type Execution struct {
-	ID           uuid.UUID `gorm:"type:uuid;primaryKey"`
-	TestCaseID   uuid.UUID `gorm:"type:uuid;not null;index"`
-	ActualStatus int       `gorm:"not null"`
-	ResponseMs   int64     `gorm:"not null"`
-	Passed       bool      `gorm:"not null"`
-	RanAt        time.Time `gorm:"not null;index"`
+	ID           uuid.UUID  `gorm:"type:uuid;primaryKey"`
+	RunID        *uuid.UUID `gorm:"type:uuid"`
+	TestCaseID   uuid.UUID  `gorm:"type:uuid;not null;index"`
+	ActualStatus int        `gorm:"not null"`
+	ResponseMs   int64      `gorm:"not null"`
+	Passed       bool       `gorm:"not null"`
+	RanAt        time.Time  `gorm:"not null;index"`
 
 	TestCase TestCase `gorm:"foreignKey:TestCaseID;references:ID;constraint:OnDelete:CASCADE;"`
 }

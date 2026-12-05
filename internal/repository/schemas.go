@@ -20,7 +20,8 @@ type SchemaRepository interface {
 	FindPredecessorSchema(ctx context.Context, projectID uuid.UUID, currentUploadedAt time.Time) (*models.Schema, error)
 	GetTestCasesByEndpoint(ctx context.Context, endpointID uuid.UUID) ([]models.TestCase, error)
 	GetEndpointsWithTestCases(ctx context.Context, schemaID uuid.UUID) ([]models.Endpoint, error)
-	FindByUploadedBy(ctx context.Context, userID uuid.UUID, projectID uuid.UUID) ([]models.Schema, error)
+	ListSchemasForOwner(ctx context.Context, ownerID uuid.UUID, projectID uuid.UUID) ([]models.Schema, error)
+	CountEndpointsBySchema(ctx context.Context, schemaIDs []uuid.UUID) (map[uuid.UUID]int, error)
 	FindByIDWithDetails(ctx context.Context, id uuid.UUID) (*models.Schema, error)
 }
 
@@ -147,19 +148,46 @@ func (r *GormSchemaRepository) FindPredecessorSchema(ctx context.Context, projec
 	return &schema, nil
 }
 
-// FindByUploadedBy returns all schemas uploaded by the given user, ordered by
-// uploaded_at DESC. If projectID is non-nil, results are filtered to that project.
-// Does not preload endpoints (lightweight listing query for the dashboard).
-func (r *GormSchemaRepository) FindByUploadedBy(ctx context.Context, userID uuid.UUID, projectID uuid.UUID) ([]models.Schema, error) {
-	query := r.db.WithContext(ctx).Where("uploaded_by = ?", userID)
+// ListSchemasForOwner returns all schemas in projects owned by ownerID, newest
+// first, optionally filtered to one project. Raw bytes and endpoints are not
+// loaded (lightweight listing query for the dashboard).
+func (r *GormSchemaRepository) ListSchemasForOwner(ctx context.Context, ownerID uuid.UUID, projectID uuid.UUID) ([]models.Schema, error) {
+	query := r.db.WithContext(ctx).
+		Select("schemas.id", "schemas.project_id", "schemas.version", "schemas.schema_hash",
+			"schemas.open_api_version", "schemas.uploaded_at", "schemas.uploaded_by").
+		Joins("JOIN projects ON projects.id = schemas.project_id").
+		Where("projects.owner_id = ?", ownerID)
 	if projectID != uuid.Nil {
-		query = query.Where("project_id = ?", projectID)
+		query = query.Where("schemas.project_id = ?", projectID)
 	}
 	var schemas []models.Schema
-	if err := query.Order("uploaded_at DESC").Find(&schemas).Error; err != nil {
-		return nil, fmt.Errorf("find schemas by uploaded_by: %w", err)
+	if err := query.Order("schemas.uploaded_at DESC").Find(&schemas).Error; err != nil {
+		return nil, fmt.Errorf("list schemas for owner: %w", err)
 	}
 	return schemas, nil
+}
+
+// CountEndpointsBySchema returns the endpoint count for each schema ID in one query.
+func (r *GormSchemaRepository) CountEndpointsBySchema(ctx context.Context, schemaIDs []uuid.UUID) (map[uuid.UUID]int, error) {
+	counts := make(map[uuid.UUID]int, len(schemaIDs))
+	if len(schemaIDs) == 0 {
+		return counts, nil
+	}
+	var rows []struct {
+		SchemaID uuid.UUID
+		Count    int
+	}
+	if err := r.db.WithContext(ctx).Model(&models.Endpoint{}).
+		Select("schema_id, count(*) AS count").
+		Where("schema_id IN ?", schemaIDs).
+		Group("schema_id").
+		Scan(&rows).Error; err != nil {
+		return nil, fmt.Errorf("count endpoints: %w", err)
+	}
+	for _, row := range rows {
+		counts[row.SchemaID] = row.Count
+	}
+	return counts, nil
 }
 
 // FindByIDWithDetails returns the schema with the given UUID, preloading

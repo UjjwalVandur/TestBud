@@ -20,3 +20,5 @@ services:
         value: "https://testbud.me,https://www.testbud.me"
       - key: CLERK_SECRET_KEY
         sync: false
+      - key: TARGET_POLICY
+        value: strict

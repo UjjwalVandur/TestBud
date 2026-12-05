@@ -124,6 +124,7 @@ func TestValidate(t *testing.T) {
 			DatabaseURL:    "postgres://x/y",
 			CORSOrigins:    []string{"https://testbud.me"},
 			ClerkSecretKey: "sk_live_x",
+			TargetPolicy:   TargetPolicyStrict,
 		}
 	}
 
@@ -137,7 +138,10 @@ func TestValidate(t *testing.T) {
 			c.AppEnv = EnvDevelopment
 			c.ClerkSecretKey = ""
 			c.CORSOrigins = []string{"http://localhost:3000"}
+			c.TargetPolicy = TargetPolicyPermissive
 		}},
+		{name: "unknown target policy", mutate: func(c *Config) { c.TargetPolicy = "open" }, wantErr: "TARGET_POLICY"},
+		{name: "production requires strict targets", mutate: func(c *Config) { c.TargetPolicy = TargetPolicyPermissive }, wantErr: "must be strict in production"},
 		{name: "unknown app env", mutate: func(c *Config) { c.AppEnv = "prod" }, wantErr: "APP_ENV"},
 		{name: "bad port", mutate: func(c *Config) { c.Port = "abc" }, wantErr: "PORT"},
 		{name: "port out of range", mutate: func(c *Config) { c.Port = "70000" }, wantErr: "PORT"},
@@ -165,6 +169,27 @@ func TestValidate(t *testing.T) {
 				t.Fatalf("Validate() error = %v, want it to mention %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestLoad_TargetPolicyDefaults(t *testing.T) {
+	dir := t.TempDir()
+	writeEnv(t, dir, "DATABASE_URL=postgres://x/y")
+	cfg, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.TargetPolicy != TargetPolicyPermissive || cfg.StrictTargets() {
+		t.Fatalf("development default TargetPolicy = %q, want permissive", cfg.TargetPolicy)
+	}
+
+	writeEnv(t, dir, "DATABASE_URL=postgres://x/y\nAPP_ENV=production\nCLERK_SECRET_KEY=sk\nCORS_ORIGINS=https://a.example")
+	cfg, err = Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.StrictTargets() {
+		t.Fatalf("production default TargetPolicy = %q, want strict", cfg.TargetPolicy)
 	}
 }
 
