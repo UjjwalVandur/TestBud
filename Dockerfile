@@ -17,12 +17,16 @@ RUN apk --no-cache add ca-certificates
 COPY --from=build /api  /usr/local/bin/api
 COPY --from=build /seed /usr/local/bin/seed
 
-# Entrypoint: seed the database, then start the API server.
+# Entrypoint: seed the demo user ONLY in development, then start the API server.
+# The seed creates a user with a well-known API key, so it must never run in
+# production (APP_ENV defaults to development when unset, matching config.Load).
 COPY <<'EOF' /entrypoint.sh
 #!/bin/sh
 set -e
-echo "→ Running database seed…"
-seed
+if [ "${APP_ENV:-development}" = "development" ]; then
+  echo "→ APP_ENV=development: running demo seed…"
+  seed
+fi
 echo "→ Starting API server…"
 exec api
 EOF

@@ -180,9 +180,8 @@ report as a build artifact on pass.
   listed as Future Enhancements; only build if explicitly requested, and flag the
   infra/cost implications when asked.
 
-## In-Product AI Layer (separate from you, Codex)
-The product itself has an optional `AIProvider` interface so it can call Ollama+Gemma
-(dev/demo) or AWS Bedrock+Gemma (production) to suggest edge-case test cases beyond
-what the rule-based generator produces. This is an augmentation layer, not the core —
-the deterministic generator must work correctly with zero AI calls. Don't make any
-core engine depend on the AI layer being available.
+## In-Product AI Layer — removed (2026-12-05)
+AI-assisted test generation was removed in Phase 0 (cost; the Bedrock integration was
+non-functional). TestBud is deterministic and rule-based. Do not add LLM calls to the
+product unless explicitly asked. `service.TestCaseGenerator` stays the extension point
+if it is ever reintroduced.

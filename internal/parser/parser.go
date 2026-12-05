@@ -109,7 +109,7 @@ func (p *Parser) parseZipArchive(raw []byte) (ParsedSchema, error) {
 		if err != nil {
 			return ParsedSchema{}, fmt.Errorf("open bru file %s: %w", f.Name, err)
 		}
-		
+
 		content, err := io.ReadAll(rc)
 		rc.Close()
 		if err != nil {
@@ -120,7 +120,7 @@ func (p *Parser) parseZipArchive(raw []byte) (ParsedSchema, error) {
 		if err != nil {
 			continue // Skip malformed files
 		}
-		
+
 		ep, err := bruBlocksToEndpoint(blocks)
 		if err == nil {
 			endpoints = append(endpoints, ep)

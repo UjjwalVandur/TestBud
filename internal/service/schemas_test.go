@@ -473,7 +473,7 @@ func TestSchemaServiceListSchemas(t *testing.T) {
 
 func TestSchemaServiceGetSchemaDetail(t *testing.T) {
 	schemaID := uuid.New()
-	
+
 	repo := &fakeRepo{
 		findByIDDetailsResult: &models.Schema{
 			ID:             schemaID,

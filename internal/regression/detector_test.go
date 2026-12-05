@@ -5,6 +5,7 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/datatypes"
+
 	"github.com/UjjwalVandur/TestBud/internal/models"
 	"github.com/UjjwalVandur/TestBud/internal/util"
 )
@@ -56,9 +57,9 @@ func TestDetect(t *testing.T) {
 			wantModified: 0,
 		},
 		{
-			name:   "parameters changed",
-			base:   makeEndpoints("GET", "/pets", false, `[{"name":"page"}]`, `{}`, `{}`),
-			target: makeEndpoints("GET", "/pets", false, `[{"name":"page"},{"name":"limit"}]`, `{}`, `{}`),
+			name:         "parameters changed",
+			base:         makeEndpoints("GET", "/pets", false, `[{"name":"page"}]`, `{}`, `{}`),
+			target:       makeEndpoints("GET", "/pets", false, `[{"name":"page"},{"name":"limit"}]`, `{}`, `{}`),
 			wantModified: 1,
 			checkModified: func(t *testing.T, change EndpointChange) {
 				if !change.ParametersChanged {
@@ -70,9 +71,9 @@ func TestDetect(t *testing.T) {
 			},
 		},
 		{
-			name:   "request schema changed",
-			base:   makeEndpoints("POST", "/pets", false, `[]`, `{"type":"object"}`, `{}`),
-			target: makeEndpoints("POST", "/pets", false, `[]`, `{"type":"object","required":["name"]}`, `{}`),
+			name:         "request schema changed",
+			base:         makeEndpoints("POST", "/pets", false, `[]`, `{"type":"object"}`, `{}`),
+			target:       makeEndpoints("POST", "/pets", false, `[]`, `{"type":"object","required":["name"]}`, `{}`),
 			wantModified: 1,
 			checkModified: func(t *testing.T, change EndpointChange) {
 				if !change.RequestSchemaChanged {
@@ -84,9 +85,9 @@ func TestDetect(t *testing.T) {
 			},
 		},
 		{
-			name:   "response schema changed",
-			base:   makeEndpoints("GET", "/pets", false, `[]`, `{}`, `{"200":{"description":"ok"}}`),
-			target: makeEndpoints("GET", "/pets", false, `[]`, `{}`, `{"200":{"description":"success"}}`),
+			name:         "response schema changed",
+			base:         makeEndpoints("GET", "/pets", false, `[]`, `{}`, `{"200":{"description":"ok"}}`),
+			target:       makeEndpoints("GET", "/pets", false, `[]`, `{}`, `{"200":{"description":"success"}}`),
 			wantModified: 1,
 			checkModified: func(t *testing.T, change EndpointChange) {
 				if !change.ResponseSchemaChanged {
@@ -98,9 +99,9 @@ func TestDetect(t *testing.T) {
 			},
 		},
 		{
-			name:   "auth changed only",
-			base:   makeEndpoints("GET", "/pets", false, `[]`, `{}`, `{}`),
-			target: makeEndpoints("GET", "/pets", true, `[]`, `{}`, `{}`),
+			name:         "auth changed only",
+			base:         makeEndpoints("GET", "/pets", false, `[]`, `{}`, `{}`),
+			target:       makeEndpoints("GET", "/pets", true, `[]`, `{}`, `{}`),
 			wantModified: 1,
 			checkModified: func(t *testing.T, change EndpointChange) {
 				if !change.AuthChanged {
@@ -112,9 +113,9 @@ func TestDetect(t *testing.T) {
 			},
 		},
 		{
-			name:   "JSON formatting differences are not false positives",
-			base:   makeEndpoints("GET", "/pets", false, `[ { "name" : "page" } ]`, `{}`, `{}`),
-			target: makeEndpoints("GET", "/pets", false, `[{"name":"page"}]`, `{}`, `{}`),
+			name:         "JSON formatting differences are not false positives",
+			base:         makeEndpoints("GET", "/pets", false, `[ { "name" : "page" } ]`, `{}`, `{}`),
+			target:       makeEndpoints("GET", "/pets", false, `[{"name":"page"}]`, `{}`, `{}`),
 			wantModified: 0,
 		},
 		{
@@ -124,7 +125,7 @@ func TestDetect(t *testing.T) {
 				makeEndpoint("DELETE", "/pets/{id}", true, `[{"name":"id"}]`, `{}`, `{}`),
 			},
 			target: []models.Endpoint{
-				makeEndpoint("GET", "/pets", true, `[{"name":"page"}]`, `{}`, `{}`), // modified: auth + params
+				makeEndpoint("GET", "/pets", true, `[{"name":"page"}]`, `{}`, `{}`),   // modified: auth + params
 				makeEndpoint("POST", "/pets", false, `[]`, `{"type":"object"}`, `{}`), // added
 				// DELETE /pets/{id} removed
 			},

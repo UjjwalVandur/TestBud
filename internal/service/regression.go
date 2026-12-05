@@ -4,8 +4,9 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/google/uuid"
 	"log/slog"
+
+	"github.com/google/uuid"
 
 	"github.com/UjjwalVandur/TestBud/internal/regression"
 	"github.com/UjjwalVandur/TestBud/internal/repository"

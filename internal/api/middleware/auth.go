@@ -11,6 +11,7 @@ import (
 	"github.com/clerk/clerk-sdk-go/v2"
 	"github.com/clerk/clerk-sdk-go/v2/jwt"
 	"github.com/clerk/clerk-sdk-go/v2/user"
+
 	"github.com/UjjwalVandur/TestBud/internal/models"
 )
 
@@ -29,7 +30,7 @@ func AuthMiddleware(lookup UserLookup, clerkSecret string) gin.HandlerFunc {
 	if clerkSecret != "" {
 		clerk.SetKey(clerkSecret)
 	}
-	
+
 	return func(c *gin.Context) {
 		// 1. Try X-API-Key first (for CLI/Programmatic access)
 		apiKey := c.GetHeader("X-API-Key")
@@ -57,7 +58,7 @@ func AuthMiddleware(lookup UserLookup, clerkSecret string) gin.HandlerFunc {
 				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid clerk token"})
 				return
 			}
-			
+
 			// Try to get user email from clerk API (lazy sync)
 			clerkUser, err := user.Get(c.Request.Context(), claims.Subject)
 			email := ""

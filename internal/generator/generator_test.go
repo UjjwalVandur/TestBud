@@ -465,13 +465,14 @@ func TestGenerator_ExclusiveBounds(t *testing.T) {
 		// Since exclusiveMaximum is true and maximum is 5:
 		// - max_exact (value that passes boundary: maximum - 1 = 4)
 		// - max_above (value that fails boundary: maximum = 5)
-		if rating == 1 {
+		switch rating {
+		case 1:
 			hasMinBelow = true
-		} else if rating == 2 {
+		case 2:
 			hasMinExact = true
-		} else if rating == 4 {
+		case 4:
 			hasMaxExact = true
-		} else if rating == 5 {
+		case 5:
 			hasMaxAbove = true
 		}
 	}
