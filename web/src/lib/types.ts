@@ -12,6 +12,13 @@ export interface SchemaListItem {
 export interface TestCaseDetail {
   id: string;
   category: string;
+  /** Generation rule, e.g. NEG-MISSING-FIELD (empty for legacy cases). */
+  rule_id: string;
+  name: string;
+  case_key: string;
+  /** Accepted statuses, e.g. "201", "4xx", "< 500". */
+  expected: string;
+  validates_body: boolean;
   payload_json: Record<string, unknown> | null;
   expected_status: number;
 }
@@ -46,6 +53,12 @@ export interface UploadSchemaResult {
 export interface ExecutionItem {
   execution_id: string;
   run_id: string | null;
+  rule_id: string;
+  name: string;
+  /** Accepted statuses, e.g. "201", "4xx". */
+  expected: string;
+  failure_reasons: string[];
+  response_snippet?: string;
   test_case_id: string;
   category: string;
   expected_status: number;
@@ -75,6 +88,7 @@ export interface ExecutionRunResult {
   total: number;
   passed: number;
   failed: number;
+  skipped: number;
 }
 
 export interface RunItem {
@@ -85,6 +99,7 @@ export interface RunItem {
   total: number;
   passed: number;
   failed: number;
+  skipped: number;
   error?: string;
   started_at: string;
   finished_at: string | null;
@@ -94,6 +109,8 @@ export interface Project {
   id: string;
   name: string;
   created_at: string;
+  /** Substituted into generated path/query/header parameters of the same name. */
+  variables: Record<string, string>;
 }
 
 export interface ApiKeyItem {
