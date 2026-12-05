@@ -75,14 +75,20 @@ AUTO_MIGRATE=true
 | `APP_ENV` | No (default `development`) | `development`, `test` or `production`. |
 | `PORT` | No (default `8080`) | HTTP port. |
 | `DATABASE_URL` | Yes | Postgres connection string. |
-| `AUTO_MIGRATE` | No (default `true`) | Run GORM auto-migration on startup. |
+| `AUTO_MIGRATE` | No (default `true`) | Apply the versioned SQL migrations on startup. |
 | `CORS_ORIGINS` | Production | Comma-separated allowed origins. Must be `https://` in production. |
 | `CLERK_SECRET_KEY` | Production | Enables Clerk JWT auth for the dashboard. |
 | `RUN_TIMEOUT` | No (default `15m`) | Maximum execution time of one run (`1m`–`2h`). |
 | `MAX_CONCURRENT_RUNS` | No (default `2`) | Runs executing at the same time; more are queued (`1`–`20`). |
 | `TARGET_POLICY` | No (default `strict` in production, `permissive` otherwise) | `strict`: public, verified targets only (required in production). `permissive`: any http(s) target, for local development. |
+| `SENTRY_DSN` | No | Enables Sentry error monitoring, tracing and log forwarding. Unset = nothing is sent. |
+| `SENTRY_ENVIRONMENT` | No (default `APP_ENV`) | Environment name shown in Sentry. |
+| `SENTRY_RELEASE` | No (default `RENDER_GIT_COMMIT`) | Release identifier attached to events. |
+| `SENTRY_TRACES_SAMPLE_RATE` | No (default `0.1` in production, `1.0` otherwise) | Fraction of requests traced (`0`–`1`). |
 
-Configuration is validated at startup and the server refuses to boot with an invalid config. Real environment variables take precedence over `.env`. In production the demo user is **never** seeded (both the Docker entrypoint and `cmd/seed` enforce this).
+Configuration is validated at startup and the server refuses to boot with an invalid config. Real environment variables take precedence over `.env`. In production the demo user is **never** seeded: the API image does not run the seed at all (docker-compose runs it as a one-shot service in development), and `cmd/seed` refuses to run when `APP_ENV=production`.
+
+For deployment, monitoring, backups and the go-live checklist see [docs/OPERATIONS.md](docs/OPERATIONS.md).
 
 ---
 
@@ -103,7 +109,7 @@ This starts 4 services:
 | `frontend` | `http://localhost:3000` | Next.js dashboard |
 | `mock-target` | `http://localhost:8090` | Sample Petstore API |
 
-A demo user is automatically seeded on startup (development only):
+A one-shot `seed` service creates a demo user once the backend is healthy (development only):
 - **API Key:** `testbud-demo-key-2026`
 
 For a full walkthrough of every feature, see [DEMO.md](DEMO.md).
@@ -118,7 +124,7 @@ docker compose down -v
 
 ## Development
 
-CI (`.github/workflows/ci.yml`) runs on every PR: `go build`, `go vet`, `golangci-lint` (config in `.golangci.yml`), `go test -race`, frontend `lint` + `tsc` + `next build`, and Docker image builds. Run the same checks locally with:
+CI (`.github/workflows/ci.yml`) runs on every PR: a gitleaks secret scan of the git history (allowlist in `.gitleaks.toml`), `go build`, `go vet`, `golangci-lint` (config in `.golangci.yml`), `go test -race`, frontend `lint` + `tsc` + `next build`, and Docker image builds. Dependabot (`.github/dependabot.yml`) opens weekly dependency PRs against `release`. Run the same checks locally with:
 
 ```bash
 go vet ./... && golangci-lint run ./... && go test -race ./... -count=1
@@ -189,12 +195,15 @@ curl http://localhost:8080/api/keys -H "X-API-Key: $KEY"
 curl -X DELETE http://localhost:8080/api/keys/$KEY_ID -H "X-API-Key: $KEY"
 ```
 
-### 1. Health Check
-Checks server viability.
+### 1. Health Checks
+`/health` is the liveness probe (the process is serving HTTP). `/ready` is the readiness probe: it also pings the database and returns `503 {"status":"unavailable"}` when it is unreachable.
 
 ```bash
 curl http://localhost:8080/health
+curl http://localhost:8080/ready
 ```
+
+Every response carries an `X-Request-ID` header (an incoming one is reused if it is short and log-safe). The same ID appears as `request_id` in the JSON logs, as a tag on Sentry events, and in the body of `500` responses, so a user can quote it in a bug report.
 
 ### 2. Upload OpenAPI Schema
 Parses, deduplicates, and generates test cases for an OpenAPI schema.
@@ -333,7 +342,10 @@ Configure your API key via the Settings modal in the top-right corner of the das
 |---|---|---|
 | `NEXT_PUBLIC_API_URL` | `http://localhost:8080` | Backend API base URL |
 | `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | — | Clerk publishable key (required to build) |
-| `CLERK_SECRET_KEY` | — | Clerk secret key used by the Next.js middleware |
+| `CLERK_SECRET_KEY` | — | Clerk secret key used by the Next.js proxy |
+| `NEXT_PUBLIC_SENTRY_DSN` | — | Enables Sentry in the browser and Next.js server (build time). Unset = off. |
+| `NEXT_PUBLIC_SENTRY_ENVIRONMENT` | `NODE_ENV` | Environment name shown in Sentry |
+| `SENTRY_AUTH_TOKEN` | — | Build-time only (CI/Vercel secret): uploads source maps for readable stack traces. Never commit it. |
 
 ---
 

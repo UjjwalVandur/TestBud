@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	sentrygin "github.com/getsentry/sentry-go/gin"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
@@ -21,6 +22,8 @@ var errNotConfigured = errors.New("handler service is not configured")
 type errorBody struct {
 	Error string `json:"error"`
 	Code  string `json:"code"`
+	// RequestID is set on internal errors so users can quote it in bug reports.
+	RequestID string `json:"request_id,omitempty"`
 }
 
 // respondError writes a client-safe error response. Errors classified by the
@@ -31,12 +34,16 @@ func respondError(c *gin.Context, err error) {
 		c.AbortWithStatusJSON(statusForKind(e.Kind), errorBody{Error: e.Message, Code: e.Code})
 		return
 	}
-	slog.Default().Error("request failed",
+	slog.Default().ErrorContext(c.Request.Context(), "request failed",
 		"method", c.Request.Method,
 		"path", c.FullPath(),
 		"error", err,
 	)
-	c.AbortWithStatusJSON(http.StatusInternalServerError, errorBody{Error: "internal server error", Code: "internal_error"})
+	// Report unexpected errors to Sentry Issues (no-op when Sentry is off).
+	if hub := sentrygin.GetHubFromContext(c); hub != nil {
+		hub.CaptureException(err)
+	}
+	c.AbortWithStatusJSON(http.StatusInternalServerError, errorBody{Error: "internal server error", Code: "internal_error", RequestID: c.GetString(middleware.RequestIDKey)})
 }
 
 func respondBadRequest(c *gin.Context, msg string) {

@@ -34,10 +34,26 @@ services:
       db:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8080/health"]
+      test: ["CMD", "/usr/local/bin/api", "healthcheck"]
       interval: 5s
       timeout: 3s
       retries: 10
+
+  # ── Demo seed (development only) ────────────────────────────────
+  # One-shot: creates the demo user + API key once the API has migrated the
+  # schema. Never part of the production image entrypoint.
+  seed:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    entrypoint: ["/usr/local/bin/seed"]
+    environment:
+      APP_ENV: development
+      DATABASE_URL: postgres://testbud:testbud@db:5432/testbud?sslmode=disable
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: "no"
 
   # ── Next.js Frontend ────────────────────────────────────────────
   frontend:

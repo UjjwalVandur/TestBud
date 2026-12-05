@@ -1,0 +1,17 @@
+# gitleaks config (CI "Secret scan" job). Default rules plus a narrow allowlist
+# of known non-secrets. Real secrets belong in Render/Vercel/GitHub settings.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Deterministic test-case keys (SHA-256 hashes, not credentials)"
+paths = ['''internal/generator/testdata/.*\.golden\.json''']
+
+[[allowlists]]
+description = "Documented placeholders and fixtures"
+regexTarget = "line"
+regexes = [
+  '''case_key|CaseKey:''',
+  '''pk_test_Y2xlcmsuZXhhbXBsZS5jb20k''',      # CI placeholder Clerk key (clerk.example.com)
+  '''X-API-Key: (your_|\$|testbud-demo-key-2026)''',
+]
