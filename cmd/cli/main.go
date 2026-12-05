@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"time"
 )
 
 // Exit codes.
@@ -43,12 +44,24 @@ type uploadResult struct {
 	EndpointCount  int    `json:"endpoint_count"`
 }
 
-type executeResult struct {
-	RunID    string `json:"run_id"`
-	SchemaID string `json:"schema_id"`
-	Total    int    `json:"total"`
-	Passed   int    `json:"passed"`
-	Failed   int    `json:"failed"`
+// defaultPollInterval is how often the CLI checks run progress (tests shorten it).
+var defaultPollInterval = 2 * time.Second
+
+// runStatus is the API representation of a run (GET /api/runs/:id).
+type runStatus struct {
+	RunID        string `json:"run_id"`
+	SchemaID     string `json:"schema_id"`
+	Status       string `json:"status"`
+	PlannedTotal int    `json:"planned_total"`
+	Total        int    `json:"total"`
+	Passed       int    `json:"passed"`
+	Failed       int    `json:"failed"`
+	Skipped      int    `json:"skipped"`
+	Error        string `json:"error"`
+}
+
+func (r runStatus) finished() bool {
+	return r.Status != "queued" && r.Status != "running"
 }
 
 type executionItem struct {
@@ -123,6 +136,8 @@ type config struct {
 	authHeaders    string
 	altAuthHeaders string
 	failThreshold  float64
+	timeout        time.Duration
+	pollInterval   time.Duration
 }
 
 func parseFlags(args []string) (config, error) {
@@ -138,6 +153,8 @@ func parseFlags(args []string) (config, error) {
 	fs.StringVar(&cfg.authHeaders, "auth-headers", "", "JSON string of auth headers (optional)")
 	fs.StringVar(&cfg.altAuthHeaders, "alt-auth-headers", "", "JSON string of alt auth headers (optional)")
 	fs.Float64Var(&cfg.failThreshold, "fail-threshold", 100.0, "Minimum pass rate % (default 100)")
+	fs.DurationVar(&cfg.timeout, "timeout", 20*time.Minute, "Maximum time to wait for the run to finish")
+	cfg.pollInterval = defaultPollInterval
 
 	if err := fs.Parse(args); err != nil {
 		return cfg, err
@@ -164,6 +181,10 @@ func parseFlags(args []string) (config, error) {
 	}
 	if len(missing) > 0 {
 		return cfg, fmt.Errorf("missing required flags: %s", strings.Join(missing, ", "))
+	}
+
+	if cfg.timeout <= 0 {
+		return cfg, fmt.Errorf("--timeout must be positive, got %s", cfg.timeout)
 	}
 
 	if cfg.failThreshold < 0 || cfg.failThreshold > 100 {
@@ -255,7 +276,8 @@ func stepUpload(cfg config) (*uploadResult, error) {
 	return &result, nil
 }
 
-func stepExecute(cfg config, schemaID string) (*executeResult, error) {
+// stepStartRun queues a run (POST /api/schemas/:id/runs) and returns immediately.
+func stepStartRun(cfg config, schemaID string) (*runStatus, error) {
 	body := map[string]interface{}{
 		"target_url": cfg.targetURL,
 	}
@@ -279,20 +301,53 @@ func stepExecute(cfg config, schemaID string) (*executeResult, error) {
 		return nil, fmt.Errorf("marshal execute body: %w", err)
 	}
 
-	url := strings.TrimRight(cfg.apiURL, "/") + "/api/schemas/" + schemaID + "/executions"
+	url := strings.TrimRight(cfg.apiURL, "/") + "/api/schemas/" + schemaID + "/runs"
 	data, status, err := apiRequest(http.MethodPost, url, cfg.apiKey, bytes.NewReader(jsonBytes), "application/json")
 	if err != nil {
 		return nil, err
 	}
-	if err := checkAPIError(data, status, "execute"); err != nil {
+	if err := checkAPIError(data, status, "start run"); err != nil {
 		return nil, err
 	}
 
-	var result executeResult
+	var result runStatus
 	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("parse execute response: %w", err)
+		return nil, fmt.Errorf("parse start run response: %w", err)
 	}
 	return &result, nil
+}
+
+// stepWaitForRun polls the run until it finishes, printing progress. If the
+// timeout is reached the run is cancelled so it doesn't keep executing.
+func stepWaitForRun(cfg config, runID string, w io.Writer) (*runStatus, error) {
+	base := strings.TrimRight(cfg.apiURL, "/") + "/api/runs/" + runID
+	deadline := time.Now().Add(cfg.timeout)
+	lastProgress := -1
+	for {
+		data, status, err := apiRequest(http.MethodGet, base, cfg.apiKey, nil, "")
+		if err != nil {
+			return nil, err
+		}
+		if err := checkAPIError(data, status, "get run"); err != nil {
+			return nil, err
+		}
+		var run runStatus
+		if err := json.Unmarshal(data, &run); err != nil {
+			return nil, fmt.Errorf("parse run: %w", err)
+		}
+		if run.finished() {
+			return &run, nil
+		}
+		if done := run.Total + run.Skipped; done != lastProgress && run.Status == "running" {
+			fmt.Fprintf(w, "  … %d/%d tests executed\n", done, run.PlannedTotal)
+			lastProgress = done
+		}
+		if time.Now().After(deadline) {
+			_, _, _ = apiRequest(http.MethodPost, base+"/cancel", cfg.apiKey, nil, "")
+			return nil, fmt.Errorf("run did not finish within %s (cancelled); raise --timeout or reduce the suite", cfg.timeout)
+		}
+		time.Sleep(cfg.pollInterval)
+	}
 }
 
 // stepFetchDetails loads the executions of one run (not the schema's whole
@@ -356,7 +411,7 @@ func printResults(w io.Writer, cfg config, upload *uploadResult, details *execut
 		tw.Flush()
 	}
 
-	fmt.Println()
+	fmt.Fprintln(w)
 	if passRate >= cfg.failThreshold {
 		fmt.Fprintf(w, "Exit code: 0 (pass rate %.1f%% >= threshold %.1f%%)\n", passRate, cfg.failThreshold)
 		return exitOK
@@ -385,16 +440,31 @@ func run(args []string, stdout io.Writer, stderr io.Writer) int {
 
 	// Step 2: Execute tests.
 	fmt.Fprintf(stdout, "→ Executing tests against %s…\n", cfg.targetURL)
-	execResult, err := stepExecute(cfg, upload.SchemaID)
+	started, err := stepStartRun(cfg, upload.SchemaID)
 	if err != nil {
 		fmt.Fprintf(stderr, "Error: %v\n", err)
 		return exitInfra
 	}
-	fmt.Fprintf(stdout, "  ✓ %d/%d passed\n", execResult.Passed, execResult.Total)
+	fmt.Fprintf(stdout, "  ✓ Run %s queued (%d tests)\n", started.RunID, started.PlannedTotal)
+
+	run, err := stepWaitForRun(cfg, started.RunID, stdout)
+	if err != nil {
+		fmt.Fprintf(stderr, "Error: %v\n", err)
+		return exitInfra
+	}
+	if run.Status != "completed" {
+		fmt.Fprintf(stderr, "Error: run %s: %s\n", run.Status, run.Error)
+		return exitInfra
+	}
+	fmt.Fprintf(stdout, "  ✓ %d/%d passed", run.Passed, run.Total)
+	if run.Skipped > 0 {
+		fmt.Fprintf(stdout, " (%d skipped)", run.Skipped)
+	}
+	fmt.Fprintln(stdout)
 
 	// Step 3: Fetch detailed results.
 	fmt.Fprintf(stdout, "→ Fetching detailed results…\n")
-	details, err := stepFetchDetails(cfg, upload.SchemaID, execResult.RunID)
+	details, err := stepFetchDetails(cfg, upload.SchemaID, run.RunID)
 	if err != nil {
 		fmt.Fprintf(stderr, "Error: %v\n", err)
 		return exitInfra

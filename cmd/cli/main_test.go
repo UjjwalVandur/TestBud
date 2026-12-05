@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseFlagsAllRequired(t *testing.T) {
@@ -209,40 +210,93 @@ func TestRunMissingFlags(t *testing.T) {
 	}
 }
 
-func TestRunGatesOnItsOwnRunOnly(t *testing.T) {
-	const runID = "11111111-2222-3333-4444-555555555555"
-	var gotRunQuery string
+func init() { defaultPollInterval = 5 * time.Millisecond }
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// fakeAPI simulates the TestBud API for one CLI invocation.
+type fakeAPI struct {
+	runID        string
+	pollsToDone  int // GET /api/runs/:id returns "running" this many times
+	finalStatus  string
+	polls        int
+	cancelled    bool
+	gotRunFilter string
+}
+
+func (f *fakeAPI) handler(t *testing.T) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/schemas":
 			_, _ = w.Write([]byte(`{"schema_id":"aaaaaaaa-0000-0000-0000-000000000000","endpoint_count":1}`))
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/executions"):
-			_, _ = w.Write([]byte(`{"run_id":"` + runID + `","total":1,"passed":1,"failed":0}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/runs"):
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"run_id":"` + f.runID + `","status":"queued","planned_total":2}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/runs/"+f.runID:
+			f.polls++
+			if f.polls <= f.pollsToDone {
+				_, _ = w.Write([]byte(`{"run_id":"` + f.runID + `","status":"running","planned_total":2,"total":1,"passed":1}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"run_id":"` + f.runID + `","status":"` + f.finalStatus + `","planned_total":2,"total":2,"passed":2,"error":"boom"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/runs/"+f.runID+"/cancel":
+			f.cancelled = true
+			_, _ = w.Write([]byte(`{}`))
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/executions"):
-			gotRunQuery = r.URL.Query().Get("run_id")
-			_, _ = w.Write([]byte(`{"summary":{"total":1,"passed":1,"failed":0},"executions":[{"passed":true}]}`))
+			f.gotRunFilter = r.URL.Query().Get("run_id")
+			_, _ = w.Write([]byte(`{"summary":{"total":2,"passed":2,"failed":0},"executions":[{"passed":true},{"passed":true}]}`))
 		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
 		}
-	}))
-	defer srv.Close()
+	}
+}
 
+func runCLI(t *testing.T, api *fakeAPI, extra ...string) (int, string, string) {
+	t.Helper()
+	srv := httptest.NewServer(api.handler(t))
+	defer srv.Close()
 	schema := filepath.Join(t.TempDir(), "openapi.yaml")
 	if err := os.WriteFile(schema, []byte("openapi: 3.0.3"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-
 	var stdout, stderr bytes.Buffer
-	code := run([]string{
+	args := append([]string{
 		"--api-url", srv.URL, "--api-key", "k", "--project-id", "p", "--version", "1",
 		"--schema-file", schema, "--target-url", "https://api.example.com",
-	}, &stdout, &stderr)
+	}, extra...)
+	code := run(args, &stdout, &stderr)
+	return code, stdout.String(), stderr.String()
+}
+
+func TestRunWaitsForAsyncRunAndGatesOnIt(t *testing.T) {
+	api := &fakeAPI{runID: "11111111-2222-3333-4444-555555555555", pollsToDone: 2, finalStatus: "completed"}
+	code, out, errOut := runCLI(t, api)
 	if code != exitOK {
-		t.Fatalf("exit code = %d, stderr = %s", code, stderr.String())
+		t.Fatalf("exit code = %d, stderr = %s", code, errOut)
 	}
-	if gotRunQuery != runID {
-		t.Fatalf("details fetched with run_id=%q, want %q (must not use whole schema history)", gotRunQuery, runID)
+	if api.gotRunFilter != api.runID {
+		t.Fatalf("details fetched with run_id=%q, want %q (must not use whole schema history)", api.gotRunFilter, api.runID)
+	}
+	if !strings.Contains(out, "1/2 tests executed") || !strings.Contains(out, "2/2 passed") {
+		t.Fatalf("expected progress and summary in output:\n%s", out)
+	}
+}
+
+func TestRunFailedRunIsInfraError(t *testing.T) {
+	api := &fakeAPI{runID: "r1", finalStatus: "failed"}
+	code, _, errOut := runCLI(t, api)
+	if code != exitInfra || !strings.Contains(errOut, "run failed: boom") {
+		t.Fatalf("exit code = %d, stderr = %q", code, errOut)
+	}
+}
+
+func TestRunTimeoutCancelsRun(t *testing.T) {
+	api := &fakeAPI{runID: "r2", pollsToDone: 1 << 30, finalStatus: "completed"}
+	code, _, errOut := runCLI(t, api, "--timeout", "30ms")
+	if code != exitInfra || !strings.Contains(errOut, "did not finish") {
+		t.Fatalf("exit code = %d, stderr = %q", code, errOut)
+	}
+	if !api.cancelled {
+		t.Fatal("a timed-out run must be cancelled")
 	}
 }
