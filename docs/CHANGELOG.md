@@ -7,6 +7,31 @@ and this project adheres to semantic versioning once releases begin.
 
 ## [Unreleased]
 
+### Phase 3: Frontend rebuild (2026-12-05)
+#### Added
+- Public landing page (`/`) explaining the product, with an illustrative run, a how-it-works section, features, CI usage and an FAQ. Every claim describes current behaviour; there are no invented logos, testimonials or metrics.
+- Design system: shadcn/ui (Radix, Nova) on Tailwind 4. Neutral base, one indigo accent, and semantic tokens for status, HTTP methods and test categories. Light and dark themes (`next-themes`) with a theme toggle.
+- App shell: a collapsible sidebar with a project list, breadcrumbs, and the user menu.
+- New pages:
+  - a dashboard with an onboarding checklist;
+  - projects list and detail (spec versions, verified hosts, variables);
+  - spec pages (endpoints with generated tests, runs, coverage, changes);
+  - run history and run detail with result and category filters, failure reasons and response excerpts;
+  - API keys.
+- Run dialog with key/value editors for auth headers, second-user headers and run variables. The host-verification flow appears inline when needed.
+- TanStack Query data layer and a typed API client authenticated with `useAuth().getToken()`.
+- Playwright smoke tests (`npm run test:e2e`) using Clerk testing tokens, plus an optional CI job (runs when Clerk dev-instance secrets are configured).
+- `.mcp.json` with the shadcn and Playwright MCP servers.
+#### Changed
+- `middleware.ts` → `proxy.ts` (Next.js 16). Authorization moved into the `(app)` layout (`auth.protect()`), replacing the deprecated `createRouteMatcher`.
+- Old URLs `/schemas` and `/schemas/:id/executions` redirect to their new equivalents.
+- API timestamps now have millisecond precision, so durations of sub-second runs show correctly.
+#### Fixed
+- Unauthenticated visitors were redirected to Clerk's hosted sign-in page instead of `/sign-in` (the sign-in URL was only configured client-side).
+- Hydration mismatch from `Math.random()` in the sidebar skeleton.
+- Clerk v7 themes now come from `@clerk/ui/themes`; `@clerk/themes` targets the previous Clerk generation.
+
+
 ### Phase 2: Deterministic generation engine (2026-12-05)
 #### Fixed
 - **`$ref` schemas were stored as bare `{"$ref": ...}` pointers**, so every request and response schema defined under `components` was invisible to generation, coverage, regression and dedup. The parser now inlines all references (schemas, parameters, responses, examples), with recursion and depth limits.
