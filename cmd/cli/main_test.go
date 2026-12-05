@@ -152,7 +152,8 @@ func TestPrintResultsSomeFail(t *testing.T) {
 		},
 		Executions: []executionItem{
 			{Category: "negative", ExpectedStatus: 400, ActualStatus: 200, ResponseMs: 30, Passed: false},
-			{Category: "security", ExpectedStatus: 401, ActualStatus: 200, ResponseMs: 15, Passed: false},
+			{Category: "security", Name: "Request without credentials", Expected: "401 | 403", ActualStatus: 200, ResponseMs: 15, Passed: false,
+				FailureReasons: []string{"expected status 401 | 403, got 200"}},
 		},
 	}
 	cfg := config{version: "2.0.0", failThreshold: 100}
@@ -167,6 +168,11 @@ func TestPrintResultsSomeFail(t *testing.T) {
 	}
 	if !bytes.Contains([]byte(output), []byte("security")) {
 		t.Error("output should list the security failure")
+	}
+	for _, want := range []string{"Request without credentials", "401 | 403", "expected status 401 | 403, got 200", "400"} {
+		if !strings.Contains(output, want) {
+			t.Errorf("output should contain %q:\n%s", want, output)
+		}
 	}
 }
 

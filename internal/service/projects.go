@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -17,9 +18,52 @@ const maxProjectNameLen = 100
 
 // ProjectItem is the API representation of a project.
 type ProjectItem struct {
-	ID        uuid.UUID `json:"id"`
-	Name      string    `json:"name"`
-	CreatedAt string    `json:"created_at"`
+	ID        uuid.UUID         `json:"id"`
+	Name      string            `json:"name"`
+	CreatedAt string            `json:"created_at"`
+	Variables map[string]string `json:"variables"`
+}
+
+const (
+	maxProjectVariables  = 50
+	maxVariableValueLen  = 1024
+	variableNamePatternS = `^[A-Za-z_][A-Za-z0-9_.-]{0,63}$`
+)
+
+var variableNamePattern = regexp.MustCompile(variableNamePatternS)
+
+// ValidateVariables checks variable names and values (shared by project
+// variables and per-run overrides).
+func ValidateVariables(vars map[string]string) error {
+	if len(vars) > maxProjectVariables {
+		return Invalid("at most %d variables are allowed", maxProjectVariables)
+	}
+	for name, value := range vars {
+		if !variableNamePattern.MatchString(name) {
+			return Invalid("variable name %q must match %s", name, variableNamePatternS)
+		}
+		if len(value) > maxVariableValueLen {
+			return Invalid("variable %q is longer than %d characters", name, maxVariableValueLen)
+		}
+	}
+	return nil
+}
+
+// SetVariables replaces the project's variables.
+func (s *ProjectService) SetVariables(ctx context.Context, userID, projectID uuid.UUID, vars map[string]string) (ProjectItem, error) {
+	if err := s.access.Project(ctx, userID, projectID); err != nil {
+		return ProjectItem{}, err
+	}
+	if vars == nil {
+		vars = map[string]string{}
+	}
+	if err := ValidateVariables(vars); err != nil {
+		return ProjectItem{}, err
+	}
+	if err := s.repo.UpdateProjectVariables(ctx, projectID, vars); err != nil {
+		return ProjectItem{}, err
+	}
+	return s.GetProject(ctx, userID, projectID)
 }
 
 // ProjectService manages projects owned by the authenticated user.
@@ -87,5 +131,5 @@ func (s *ProjectService) GetProject(ctx context.Context, userID, projectID uuid.
 }
 
 func toProjectItem(p models.Project) ProjectItem {
-	return ProjectItem{ID: p.ID, Name: p.Name, CreatedAt: formatTime(p.CreatedAt)}
+	return ProjectItem{ID: p.ID, Name: p.Name, CreatedAt: formatTime(p.CreatedAt), Variables: repository.DecodeVariables(p.Variables)}
 }

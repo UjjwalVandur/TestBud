@@ -227,3 +227,26 @@ func TestTargetService_VerificationFailureAndIsolation(t *testing.T) {
 		t.Fatalf("other user add: err = %v, want not found", err)
 	}
 }
+
+func TestProjectService_SetVariables(t *testing.T) {
+	owner, pid := uuid.New(), uuid.New()
+	repo := &fakeProjects{owner: owner, projects: []models.Project{{ID: pid, OwnerID: owner, Name: "A"}}}
+	svc := NewProjectService(repo, DefaultLimits())
+
+	if _, err := svc.SetVariables(context.Background(), owner, pid, map[string]string{"petId": "42", "org.id": "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if repo.variables["petId"] != "42" {
+		t.Fatalf("variables = %v", repo.variables)
+	}
+	for _, bad := range []map[string]string{
+		{"1abc": "x"}, {"has space": "x"}, {"ok": strings.Repeat("v", 1025)},
+	} {
+		if _, err := svc.SetVariables(context.Background(), owner, pid, bad); kindOf(err) != KindInvalid {
+			t.Errorf("vars %v: err = %v, want invalid", bad, err)
+		}
+	}
+	if _, err := svc.SetVariables(context.Background(), uuid.New(), pid, nil); kindOf(err) != KindNotFound {
+		t.Fatalf("other user: err = %v, want not found", err)
+	}
+}

@@ -197,20 +197,21 @@ func normalizeEndpoints(doc *openapi3.T) ([]Endpoint, error) {
 				continue
 			}
 
-			parameters, err := marshalParameters(pathItem, operation)
+			in := newInliner()
+			parameters, err := marshalParameters(in, pathItem, operation)
 			if err != nil {
 				return nil, fmt.Errorf("%s %s parameters: %w", method, path, err)
 			}
-			requestSchema, err := marshalRequestSchema(operation)
+			requestSchema, err := marshalRequestSchema(in, operation)
 			if err != nil {
 				return nil, fmt.Errorf("%s %s request schema: %w", method, path, err)
 			}
-			responseSchema, err := marshalResponseSchema(operation)
+			responseSchema, err := marshalResponseSchema(in, operation)
 			if err != nil {
 				return nil, fmt.Errorf("%s %s response schema: %w", method, path, err)
 			}
 
-			hash, err := endpointHash(method, path, parameters, requestSchema)
+			hash, err := endpointHash(method, path, parameters, requestSchema, responseSchema)
 			if err != nil {
 				return nil, fmt.Errorf("%s %s endpoint hash: %w", method, path, err)
 			}
@@ -230,25 +231,40 @@ func normalizeEndpoints(doc *openapi3.T) ([]Endpoint, error) {
 	return endpoints, nil
 }
 
-func marshalParameters(pathItem *openapi3.PathItem, operation *openapi3.Operation) (json.RawMessage, error) {
-	combined := make([]*openapi3.ParameterRef, 0, len(pathItem.Parameters)+len(operation.Parameters))
-	combined = append(combined, pathItem.Parameters...)
-	combined = append(combined, operation.Parameters...)
-	return marshalOrEmptyArray(combined)
+// marshalParameters merges path-level and operation-level parameters (the
+// operation wins on name+location clashes, per the OpenAPI spec) and inlines
+// all references.
+func marshalParameters(in *inliner, pathItem *openapi3.PathItem, operation *openapi3.Operation) (json.RawMessage, error) {
+	type key struct{ name, in string }
+	seen := map[key]bool{}
+	combined := make(openapi3.Parameters, 0, len(pathItem.Parameters)+len(operation.Parameters))
+	for _, ref := range operation.Parameters {
+		if ref != nil && ref.Value != nil {
+			seen[key{ref.Value.Name, ref.Value.In}] = true
+		}
+		combined = append(combined, ref)
+	}
+	for _, ref := range pathItem.Parameters {
+		if ref != nil && ref.Value != nil && seen[key{ref.Value.Name, ref.Value.In}] {
+			continue
+		}
+		combined = append(combined, ref)
+	}
+	return marshalOrEmptyArray(in.parameters(combined))
 }
 
-func marshalRequestSchema(operation *openapi3.Operation) (json.RawMessage, error) {
+func marshalRequestSchema(in *inliner, operation *openapi3.Operation) (json.RawMessage, error) {
 	if operation.RequestBody == nil || operation.RequestBody.Value == nil {
 		return json.RawMessage(`{}`), nil
 	}
-	return marshalOrEmptyObject(operation.RequestBody.Value.Content)
+	return marshalOrEmptyObject(in.content(operation.RequestBody.Value.Content))
 }
 
-func marshalResponseSchema(operation *openapi3.Operation) (json.RawMessage, error) {
+func marshalResponseSchema(in *inliner, operation *openapi3.Operation) (json.RawMessage, error) {
 	if operation.Responses == nil {
 		return json.RawMessage(`{}`), nil
 	}
-	return marshalOrEmptyObject(operation.Responses)
+	return marshalOrEmptyObject(in.responses(operation.Responses))
 }
 
 func authRequired(doc *openapi3.T, operation *openapi3.Operation) bool {
@@ -258,17 +274,21 @@ func authRequired(doc *openapi3.T, operation *openapi3.Operation) bool {
 	return len(doc.Security) > 0
 }
 
-func endpointHash(method, path string, parameters, requestSchema json.RawMessage) (string, error) {
+// endpointHash identifies an endpoint's full contract. Responses are included
+// because test expectations are derived from them.
+func endpointHash(method, path string, parameters, requestSchema, responseSchema json.RawMessage) (string, error) {
 	payload := struct {
-		Method        string          `json:"method"`
-		Path          string          `json:"path"`
-		Parameters    json.RawMessage `json:"parameters"`
-		RequestSchema json.RawMessage `json:"request_schema"`
+		Method         string          `json:"method"`
+		Path           string          `json:"path"`
+		Parameters     json.RawMessage `json:"parameters"`
+		RequestSchema  json.RawMessage `json:"request_schema"`
+		ResponseSchema json.RawMessage `json:"response_schema"`
 	}{
-		Method:        strings.ToUpper(method),
-		Path:          path,
-		Parameters:    parameters,
-		RequestSchema: requestSchema,
+		Method:         strings.ToUpper(method),
+		Path:           path,
+		Parameters:     parameters,
+		RequestSchema:  requestSchema,
+		ResponseSchema: responseSchema,
 	}
 	b, err := json.Marshal(payload)
 	if err != nil {

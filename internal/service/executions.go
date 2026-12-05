@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/UjjwalVandur/TestBud/internal/executor"
+	"github.com/UjjwalVandur/TestBud/internal/generator"
 	"github.com/UjjwalVandur/TestBud/internal/models"
 	"github.com/UjjwalVandur/TestBud/internal/netguard"
 	"github.com/UjjwalVandur/TestBud/internal/repository"
@@ -29,6 +31,8 @@ type ExecuteSchemaInput struct {
 	TargetURL      string
 	AuthHeaders    map[string]string
 	AltAuthHeaders map[string]string
+	// Variables override project variables for this run only.
+	Variables map[string]string
 }
 
 // ExecutionRunResult summarises the outcome of a test execution run.
@@ -39,12 +43,20 @@ type ExecutionRunResult struct {
 	Total    int       `json:"total"`
 	Passed   int       `json:"passed"`
 	Failed   int       `json:"failed"`
+	// Skipped counts cases that could not run with this configuration
+	// (e.g. other-user probes without alt_auth_headers).
+	Skipped int `json:"skipped"`
 }
 
 // TestExecutor is the interface the service uses to run individual test cases.
 // Matches *executor.Executor but allows test doubles.
 type TestExecutor interface {
 	Execute(ctx context.Context, input executor.ExecutionInput) (models.Execution, error)
+}
+
+// VariablesLookup loads a project's variables.
+type VariablesLookup interface {
+	ProjectVariables(ctx context.Context, projectID uuid.UUID) (map[string]string, error)
 }
 
 // TargetVerifier reports whether a host is a verified target of a project.
@@ -58,6 +70,7 @@ type ExecutionServiceDeps struct {
 	ExecRepo   repository.ExecutionRepository
 	RunRepo    repository.RunRepository
 	Ownership  OwnershipLookup
+	Variables  VariablesLookup // optional
 	Executor   TestExecutor
 	// NetPolicy validates target URLs before a run starts (the executor's
 	// dialer enforces the same policy at connect time).
@@ -75,6 +88,7 @@ type ExecutionService struct {
 	execRepo   repository.ExecutionRepository
 	runRepo    repository.RunRepository
 	access     Access
+	variables  VariablesLookup
 	executor   TestExecutor
 	netPolicy  netguard.Policy
 	targets    TargetVerifier
@@ -94,6 +108,7 @@ func NewExecutionService(deps ExecutionServiceDeps) *ExecutionService {
 		execRepo:   deps.ExecRepo,
 		runRepo:    deps.RunRepo,
 		access:     NewAccess(deps.Ownership),
+		variables:  deps.Variables,
 		executor:   deps.Executor,
 		netPolicy:  deps.NetPolicy,
 		targets:    deps.Targets,
@@ -118,14 +133,34 @@ func (s *ExecutionService) ExecuteSchemaTests(ctx context.Context, input Execute
 		return ExecutionRunResult{}, Invalid("target_url: %s", err.Error())
 	}
 
-	if s.targets != nil {
-		schema, err := s.schemaRepo.FindByID(ctx, input.SchemaID)
+	if err := ValidateVariables(input.Variables); err != nil {
+		return ExecutionRunResult{}, err
+	}
+
+	schema, err := s.schemaRepo.FindByID(ctx, input.SchemaID)
+	if err != nil {
+		return ExecutionRunResult{}, err
+	}
+	if schema == nil {
+		return ExecutionRunResult{}, NotFound("schema")
+	}
+
+	// Project variables, overridden by per-run variables.
+	variables := map[string]string{}
+	if s.variables != nil {
+		projectVars, err := s.variables.ProjectVariables(ctx, schema.ProjectID)
 		if err != nil {
 			return ExecutionRunResult{}, err
 		}
-		if schema == nil {
-			return ExecutionRunResult{}, NotFound("schema")
+		for k, v := range projectVars {
+			variables[k] = v
 		}
+	}
+	for k, v := range input.Variables {
+		variables[k] = v
+	}
+
+	if s.targets != nil {
 		host := targetURL.Hostname()
 		ok, err := s.targets.IsHostVerified(ctx, schema.ProjectID, host)
 		if err != nil {
@@ -182,6 +217,7 @@ func (s *ExecutionService) ExecuteSchemaTests(ctx context.Context, input Execute
 	defer cancelRun()
 
 	var blocked atomic.Bool
+	var skipped atomic.Int64
 	sem := make(chan struct{}, maxConcurrentWorkers)
 	resultsCh := make(chan models.Execution, maxConcurrentWorkers)
 
@@ -209,8 +245,13 @@ func (s *ExecutionService) ExecuteSchemaTests(ctx context.Context, input Execute
 					TestCase:       tc,
 					AuthHeaders:    input.AuthHeaders,
 					AltAuthHeaders: input.AltAuthHeaders,
+					Variables:      variables,
 				})
 				if err != nil {
+					if errors.Is(err, executor.ErrSkipped) {
+						skipped.Add(1)
+						return
+					}
 					if netguard.IsBlocked(err) {
 						// Target resolved to a disallowed address: abort the whole run.
 						blocked.Store(true)
@@ -256,7 +297,7 @@ func (s *ExecutionService) ExecuteSchemaTests(ctx context.Context, input Execute
 	}
 
 	finished := s.now()
-	run.Total, run.Passed, run.Failed = total, passed, failed
+	run.Total, run.Passed, run.Failed, run.Skipped = total, passed, failed, int(skipped.Load())
 	run.FinishedAt = &finished
 	run.Status = models.RunStatusCompleted
 	switch {
@@ -282,6 +323,7 @@ func (s *ExecutionService) ExecuteSchemaTests(ctx context.Context, input Execute
 		Total:    total,
 		Passed:   passed,
 		Failed:   failed,
+		Skipped:  run.Skipped,
 	}, nil
 }
 
@@ -314,6 +356,7 @@ type RunItem struct {
 	Total      int       `json:"total"`
 	Passed     int       `json:"passed"`
 	Failed     int       `json:"failed"`
+	Skipped    int       `json:"skipped"`
 	Error      string    `json:"error,omitempty"`
 	StartedAt  string    `json:"started_at"`
 	FinishedAt *string   `json:"finished_at"`
@@ -338,6 +381,7 @@ func (s *ExecutionService) ListRuns(ctx context.Context, userID, schemaID uuid.U
 			Total:     r.Total,
 			Passed:    r.Passed,
 			Failed:    r.Failed,
+			Skipped:   r.Skipped,
 			Error:     r.Error,
 			StartedAt: formatTime(r.StartedAt),
 		}
@@ -361,6 +405,13 @@ type ExecutionItem struct {
 	ResponseMs     int64      `json:"response_ms"`
 	Passed         bool       `json:"passed"`
 	RanAt          string     `json:"ran_at"`
+
+	RuleID   string `json:"rule_id"`
+	Name     string `json:"name"`
+	Expected string `json:"expected"` // accepted statuses, e.g. "201" or "4xx"
+	// FailureReasons explain why the case failed (empty when passed).
+	FailureReasons  []string `json:"failure_reasons"`
+	ResponseSnippet string   `json:"response_snippet,omitempty"`
 }
 
 // ExecutionSummary provides aggregate statistics for all executions of a schema.
@@ -428,7 +479,15 @@ func (s *ExecutionService) ListExecutions(ctx context.Context, userID, schemaID,
 		if ex.TestCase.ID != uuid.Nil {
 			item.Category = string(ex.TestCase.Category)
 			item.ExpectedStatus = ex.TestCase.ExpectedStatus
+			item.RuleID = ex.TestCase.RuleID
+			item.Name = ex.TestCase.Name
+			item.Expected = generator.ParseExpectation(ex.TestCase.ExpectationJSON, ex.TestCase.ExpectedStatus).Describe()
 		}
+		item.FailureReasons = []string{}
+		if len(ex.FailureReasons) > 0 {
+			_ = json.Unmarshal(ex.FailureReasons, &item.FailureReasons)
+		}
+		item.ResponseSnippet = ex.ResponseSnippet
 		items = append(items, item)
 	}
 

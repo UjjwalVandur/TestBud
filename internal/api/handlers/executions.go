@@ -34,6 +34,8 @@ type executeRequest struct {
 	TargetURL      string            `json:"target_url" binding:"required"`
 	AuthHeaders    map[string]string `json:"auth_headers"`
 	AltAuthHeaders map[string]string `json:"alt_auth_headers"`
+	// Variables override project variables for this run.
+	Variables map[string]string `json:"variables"`
 }
 
 // Execute triggers test execution for all test cases under the given schema.
@@ -66,6 +68,7 @@ func (h *ExecutionHandler) Execute(c *gin.Context) {
 		TargetURL:      req.TargetURL,
 		AuthHeaders:    req.AuthHeaders,
 		AltAuthHeaders: req.AltAuthHeaders,
+		Variables:      req.Variables,
 	})
 	if err != nil {
 		respondError(c, err)

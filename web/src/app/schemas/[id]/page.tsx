@@ -187,6 +187,9 @@ function EndpointRow({ ep, categories }: { ep: EndpointDetail, categories: reado
                 delete payload.is_rate_limit_probe;
                 delete payload.is_oversized_probe;
                 delete payload.oversized_bytes;
+                delete payload.use_variables;
+                delete payload.pinned_params;
+                delete payload.rate_limit_probes;
 
                 return (
                   <div key={tc.id} className="glass-card p-4 rounded-lg">
@@ -196,11 +199,16 @@ function EndpointRow({ ep, categories }: { ep: EndpointDetail, categories: reado
                           {tc.category.replace("_", " ")}
                         </span>
                         <span className="text-sm text-[var(--text-secondary)] font-medium">
-                          {description}
+                          {tc.name || description}
                         </span>
+                        {tc.rule_id && (
+                          <span className="font-mono text-[10px] text-[var(--text-muted)]">{tc.rule_id}</span>
+                        )}
                       </div>
-                      <div className="text-sm text-[var(--text-secondary)] bg-black/30 px-2 py-1 rounded">
-                        Expects: <span className="font-mono text-white font-bold">{tc.expected_status}</span>
+                      <div className="text-sm text-[var(--text-secondary)] bg-black/30 px-2 py-1 rounded whitespace-nowrap">
+                        Expects:{" "}
+                        <span className="font-mono text-white font-bold">{tc.expected || tc.expected_status}</span>
+                        {tc.validates_body && <span className="ml-1 text-xs text-[var(--text-muted)]">+ schema</span>}
                       </div>
                     </div>
                     <pre className="text-xs text-[var(--text-muted)] overflow-x-auto p-3 bg-black/40 rounded border border-white/5 font-mono">

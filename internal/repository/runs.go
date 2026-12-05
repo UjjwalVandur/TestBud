@@ -52,6 +52,7 @@ func (r *GormRunRepository) FinishRun(ctx context.Context, run *models.Run) erro
 		"total":       run.Total,
 		"passed":      run.Passed,
 		"failed":      run.Failed,
+		"skipped":     run.Skipped,
 		"error":       run.Error,
 		"finished_at": run.FinishedAt,
 	}).Error

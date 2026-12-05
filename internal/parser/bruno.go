@@ -140,7 +140,7 @@ func bruBlocksToEndpoint(blocks []bruBlock) (Endpoint, error) {
 	ep.ResponseSchemaJSON = []byte(`{}`)
 
 	// 4. Hash
-	hash, err := endpointHash(ep.Method, ep.Path, ep.ParametersJSON, ep.RequestSchemaJSON)
+	hash, err := endpointHash(ep.Method, ep.Path, ep.ParametersJSON, ep.RequestSchemaJSON, ep.ResponseSchemaJSON)
 	if err != nil {
 		return Endpoint{}, err
 	}
