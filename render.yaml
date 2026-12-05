@@ -6,6 +6,8 @@ services:
     region: ohio
     plan: free
     branch: main
+    # Liveness probe: a slow-waking Neon database must not trigger restarts.
+    # /ready (database ping) is for uptime monitors.
     healthCheckPath: /health
     envVars:
       - key: PORT
@@ -22,3 +24,5 @@ services:
         sync: false
       - key: TARGET_POLICY
         value: strict
+      - key: SENTRY_DSN
+        sync: false

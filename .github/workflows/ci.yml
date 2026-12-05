@@ -18,6 +18,19 @@ env:
   CI_CLERK_PUBLISHABLE_KEY: pk_test_Y2xlcmsuZXhhbXBsZS5jb20k
 
 jobs:
+  secrets:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # Scans the full git history with .gitleaks.toml (default rules + allowlist).
+      - name: gitleaks
+        run: |
+          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1 \
+            git /repo --no-banner --redact --config /repo/.gitleaks.toml
+
   backend:
     name: Backend (lint, vet, test)
     runs-on: ubuntu-latest
@@ -74,7 +87,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
           cache-dependency-path: web/package-lock.json
 
@@ -109,7 +122,7 @@ jobs:
       - uses: actions/setup-node@v4
         if: env.CLERK_SECRET_KEY != ''
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
           cache-dependency-path: web/package-lock.json
       - if: env.CLERK_SECRET_KEY != ''
