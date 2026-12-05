@@ -1,36 +1,43 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# TestBud web
 
-## Getting Started
+Next.js 16 (App Router) dashboard and marketing site for TestBud.
 
-First, run the development server:
+- **UI:** shadcn/ui (Radix, "Nova" style) on Tailwind CSS 4. Tokens live in `src/app/globals.css`: a neutral base, one indigo accent, and semantic tokens for status, HTTP methods and test categories, with light and dark themes via `next-themes`.
+- **Auth:** Clerk (`@clerk/nextjs` v7). `src/proxy.ts` (Next 16's renamed middleware) establishes the session. The `(app)` route-group layout calls `auth.protect()`. Auth screens use Clerk's `shadcn` theme from `@clerk/ui/themes`.
+- **Data:** TanStack Query. `src/lib/api.ts` is a typed client created with the Clerk session token (`useApi()` in `src/lib/queries.ts`); query keys and hooks live in `src/lib/queries.ts`.
+
+## Routes
+
+| Group | Routes |
+|---|---|
+| `(marketing)` | `/` landing page (public) |
+| `(auth)` | `/sign-in`, `/sign-up` (public) |
+| `(app)` | `/dashboard`, `/projects`, `/projects/[id]` (spec versions, hosts, variables), `/schemas/[id]` (endpoints), `/schemas/[id]/runs`, `/schemas/[id]/runs/[runId]`, `/schemas/[id]/coverage`, `/schemas/[id]/regression`, `/settings` (API keys) |
+
+## Develop
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm ci
+npm run dev        # http://localhost:3000
+npm run lint && npx tsc --noEmit && npm run build
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+| Variable | Purpose |
+|---|---|
+| `NEXT_PUBLIC_API_URL` | Go API base URL (default `http://localhost:8080`) |
+| `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY` | Clerk keys. Leave unset in development to use Clerk **keyless mode** (temporary keys in `.clerk/`, git-ignored). |
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+The Go API must list the dashboard origin in `CORS_ORIGINS`, and must use the same Clerk instance's `CLERK_SECRET_KEY`.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Smoke tests (Playwright)
 
-## Learn More
+```bash
+npx playwright install chromium   # once
+npm run test:e2e                  # starts next dev on :3100
+```
 
-To learn more about Next.js, take a look at the following resources:
+The tests need a Clerk *development* instance (`CLERK_PUBLISHABLE_KEY` / `CLERK_SECRET_KEY`, or the keyless instance created by `npm run dev`). They sign in with Clerk testing tokens. In CI they run when the `CLERK_E2E_PUBLISHABLE_KEY` / `CLERK_E2E_SECRET_KEY` repository secrets are set.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Claude Code MCP servers
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+The repository root `.mcp.json` configures the **shadcn** MCP (browse and add components) and the **Playwright** MCP (drive a browser to check the UI). Restart Claude Code to load them.
