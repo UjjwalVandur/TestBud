@@ -16,11 +16,14 @@ CREATE UNIQUE INDEX idx_api_keys_key_hash ON api_keys (key_hash);
 CREATE INDEX idx_api_keys_user_id ON api_keys (user_id);
 
 -- Carry existing plaintext keys over as hashes so existing CLI users keep working.
+-- The publicly documented demo key is deliberately NOT carried over: earlier
+-- deploys seeded it into every environment, including production. The dev
+-- seed (cmd/seed) recreates it locally.
 INSERT INTO api_keys (id, user_id, name, prefix, key_hash, created_at)
 SELECT gen_random_uuid(), id, 'Legacy key', left(api_key, 8),
        encode(sha256(convert_to(api_key, 'UTF8')), 'hex'), created_at
 FROM users
-WHERE api_key <> '';
+WHERE api_key <> '' AND api_key <> 'testbud-demo-key-2026';
 
 DROP INDEX IF EXISTS idx_users_api_key;
 ALTER TABLE users DROP COLUMN api_key;

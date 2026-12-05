@@ -116,6 +116,8 @@ func TestMigrations_UpgradeLegacyGORMDatabase(t *testing.T) {
 	alice, mallory := uuid.New(), uuid.New()
 	sharedProject := uuid.New()
 	mustExec(t, db, `INSERT INTO users VALUES (?, 'alice@x.io', 'clerk_a', now(), 'tb_alice_legacy'), (?, 'mal@x.io', 'clerk_m', now(), 'tb_mal_legacy')`, alice, mallory)
+	// Earlier deploys seeded the public demo key everywhere, including production.
+	mustExec(t, db, `INSERT INTO users VALUES (?, 'demo@testbud.local', 'demo_clerk_id', now(), 'testbud-demo-key-2026')`, uuid.New())
 	// Alice uploads first; Mallory later writes into Alice's project_id (pre-ownership bug).
 	aliceSchema, malSchema := uuid.New(), uuid.New()
 	mustExec(t, db, `INSERT INTO schemas VALUES (?, ?, '1', 'x', 'h1', '3.0.3', now() - interval '1 day', ?)`, aliceSchema, sharedProject, alice)
@@ -146,6 +148,9 @@ func TestMigrations_UpgradeLegacyGORMDatabase(t *testing.T) {
 	users := repository.NewGormUserRepository(db)
 	if id, err := users.FindUserIDByAPIKey(context.Background(), "tb_alice_legacy"); err != nil || id != alice {
 		t.Fatalf("legacy key lookup = %v, %v; want alice", id, err)
+	}
+	if id, _ := users.FindUserIDByAPIKey(context.Background(), "testbud-demo-key-2026"); id != uuid.Nil {
+		t.Fatal("the public demo key must not survive the migration")
 	}
 	var plaintextColumns int64
 	db.Raw(`SELECT count(*) FROM information_schema.columns WHERE table_name = 'users' AND column_name = 'api_key'`).Scan(&plaintextColumns)
