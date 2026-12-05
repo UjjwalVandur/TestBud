@@ -1,41 +1,35 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { ClerkProvider } from "@clerk/nextjs";
+import { shadcn } from "@clerk/ui/themes";
+
+import { Providers } from "@/components/providers";
 import "./globals.css";
-import Header from "@/components/Header";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
+const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
+const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
 
 export const metadata: Metadata = {
-  title: "TestBud — Automated API Testing Platform",
+  title: {
+    default: "TestBud — API tests generated from your OpenAPI spec",
+    template: "%s · TestBud",
+  },
   description:
-    "Parse OpenAPI schemas, auto-generate test cases, execute them concurrently, and get coverage analytics & regression reports.",
+    "Upload an OpenAPI or Swagger spec and get a deterministic suite of positive, negative, boundary and security tests, run against your API with spec-validated results.",
 };
 
-export default function RootLayout({
-  children,
-}: Readonly<{
-  children: React.ReactNode;
-}>) {
+export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <ClerkProvider>
-      <html
-        lang="en"
-        className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
-      >
-        <body className="min-h-full flex flex-col">
-          <Header />
-          <main className="flex-1 mx-auto w-full max-w-7xl px-6 py-8">
-            {children}
-          </main>
+    <ClerkProvider
+      appearance={{ theme: shadcn }}
+      signInUrl="/sign-in"
+      signUpUrl="/sign-up"
+      signInFallbackRedirectUrl="/dashboard"
+      signUpFallbackRedirectUrl="/dashboard"
+    >
+      <html lang="en" suppressHydrationWarning className={`${geistSans.variable} ${geistMono.variable}`}>
+        <body className="min-h-svh">
+          <Providers>{children}</Providers>
         </body>
       </html>
     </ClerkProvider>
