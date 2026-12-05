@@ -303,8 +303,8 @@ func TestRuns_OneRunningPerUserAndRecovery(t *testing.T) {
 	if err := runs.CreateRun(ctx, second); !errors.Is(err, repository.ErrDuplicate) {
 		t.Fatalf("second concurrent run: err = %v, want ErrDuplicate", err)
 	}
-	if running, _ := runs.HasRunningRun(ctx, user); !running {
-		t.Fatal("HasRunningRun = false, want true")
+	if active, _ := runs.HasActiveRun(ctx, user); !active {
+		t.Fatal("HasActiveRun = false, want true")
 	}
 	if owner, _ := repository.NewGormProjectRepository(db).RunOwner(ctx, first.ID); owner != user {
 		t.Fatalf("run owner = %v", owner)
@@ -331,7 +331,7 @@ func TestRuns_OneRunningPerUserAndRecovery(t *testing.T) {
 	if err := repository.NewGormExecutionRepository(db).CreateExecution(ctx, &exec); err != nil {
 		t.Fatal(err)
 	}
-	mustExec(t, db, `UPDATE runs SET started_at = now() - interval '100 days' WHERE id = ?`, first.ID)
+	mustExec(t, db, `UPDATE runs SET queued_at = now() - interval '100 days' WHERE id = ?`, first.ID)
 	if n, err := runs.DeleteRunsBefore(ctx, time.Now().AddDate(0, 0, -90)); err != nil || n != 1 {
 		t.Fatalf("DeleteRunsBefore = %d, %v", n, err)
 	}
@@ -451,5 +451,64 @@ func TestFindByProjectAndHash_PrefersNewestGenerator(t *testing.T) {
 	got, err := repo.FindByProjectAndHash(ctx, projectID, "h")
 	if err != nil || got == nil || got.ID != newer.ID || got.ID == oldSchema {
 		t.Fatalf("FindByProjectAndHash = %+v, %v; want the generator v2 schema", got, err)
+	}
+}
+
+func TestRuns_QueuedLifecycleAndPaging(t *testing.T) {
+	db := newMigratedDB(t)
+	ctx := context.Background()
+	user := seedUser(t, db)
+	_, schemaID, _ := seedSchema(t, db, user)
+	runs := repository.NewGormRunRepository(db)
+
+	queued := &models.Run{SchemaID: schemaID, TriggeredBy: user, TargetURL: "https://a.example.com", Status: models.RunStatusQueued, PlannedTotal: 7}
+	if err := runs.CreateRun(ctx, queued); err != nil {
+		t.Fatal(err)
+	}
+	second := &models.Run{SchemaID: schemaID, TriggeredBy: user, TargetURL: "https://a.example.com", Status: models.RunStatusQueued}
+	if err := runs.CreateRun(ctx, second); !errors.Is(err, repository.ErrDuplicate) {
+		t.Fatalf("a queued run must block another active run: err = %v", err)
+	}
+
+	start := time.Now().UTC().Add(time.Second)
+	if err := runs.MarkRunStarted(ctx, queued.ID, start); err != nil {
+		t.Fatal(err)
+	}
+	if err := runs.UpdateRunProgress(ctx, queued.ID, 3, 1, 2); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := runs.FindRunByID(ctx, queued.ID)
+	if got.Status != models.RunStatusRunning || got.Total != 4 || got.Passed != 3 || got.Skipped != 2 || got.PlannedTotal != 7 {
+		t.Fatalf("running run = %+v", got)
+	}
+	if !got.StartedAt.After(got.QueuedAt) {
+		t.Fatalf("started_at %v must be after queued_at %v", got.StartedAt, got.QueuedAt)
+	}
+
+	if n, err := runs.FailInterruptedRuns(ctx, "restart"); err != nil || n != 1 {
+		t.Fatalf("FailInterruptedRuns = %d, %v", n, err)
+	}
+	if err := runs.UpdateRunProgress(ctx, queued.ID, 9, 9, 9); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := runs.FindRunByID(ctx, queued.ID); got.Total != 4 {
+		t.Fatal("progress updates must not touch finished runs")
+	}
+
+	// Paging: newest first, cursor on queued_at.
+	for i := 0; i < 3; i++ {
+		r := &models.Run{SchemaID: schemaID, TriggeredBy: user, TargetURL: "https://a.example.com", Status: models.RunStatusCompleted,
+			QueuedAt: time.Now().UTC().Add(time.Duration(i+2) * time.Minute)}
+		if err := runs.CreateRun(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page1, err := runs.ListRunsBySchema(ctx, schemaID, nil, 2)
+	if err != nil || len(page1) != 2 || !page1[0].QueuedAt.After(page1[1].QueuedAt) {
+		t.Fatalf("page1 = %+v, %v", page1, err)
+	}
+	page2, err := runs.ListRunsBySchema(ctx, schemaID, &page1[1].QueuedAt, 10)
+	if err != nil || len(page2) != 2 {
+		t.Fatalf("page2 = %d runs, %v; want the remaining 2", len(page2), err)
 	}
 }

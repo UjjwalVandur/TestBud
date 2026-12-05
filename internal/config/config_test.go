@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoad_Defaults(t *testing.T) {
@@ -119,12 +120,14 @@ func TestLoad_DoesNotMutateProcessEnv(t *testing.T) {
 func TestValidate(t *testing.T) {
 	valid := func() Config {
 		return Config{
-			AppEnv:         EnvProduction,
-			Port:           "8080",
-			DatabaseURL:    "postgres://x/y",
-			CORSOrigins:    []string{"https://testbud.me"},
-			ClerkSecretKey: "sk_live_x",
-			TargetPolicy:   TargetPolicyStrict,
+			AppEnv:            EnvProduction,
+			Port:              "8080",
+			DatabaseURL:       "postgres://x/y",
+			CORSOrigins:       []string{"https://testbud.me"},
+			ClerkSecretKey:    "sk_live_x",
+			TargetPolicy:      TargetPolicyStrict,
+			RunTimeout:        15 * time.Minute,
+			MaxConcurrentRuns: 2,
 		}
 	}
 
@@ -140,6 +143,8 @@ func TestValidate(t *testing.T) {
 			c.CORSOrigins = []string{"http://localhost:3000"}
 			c.TargetPolicy = TargetPolicyPermissive
 		}},
+		{name: "run timeout too short", mutate: func(c *Config) { c.RunTimeout = time.Second }, wantErr: "RUN_TIMEOUT"},
+		{name: "too many concurrent runs", mutate: func(c *Config) { c.MaxConcurrentRuns = 50 }, wantErr: "MAX_CONCURRENT_RUNS"},
 		{name: "unknown target policy", mutate: func(c *Config) { c.TargetPolicy = "open" }, wantErr: "TARGET_POLICY"},
 		{name: "production requires strict targets", mutate: func(c *Config) { c.TargetPolicy = TargetPolicyPermissive }, wantErr: "must be strict in production"},
 		{name: "unknown app env", mutate: func(c *Config) { c.AppEnv = "prod" }, wantErr: "APP_ENV"},
@@ -190,6 +195,22 @@ func TestLoad_TargetPolicyDefaults(t *testing.T) {
 	}
 	if !cfg.StrictTargets() {
 		t.Fatalf("production default TargetPolicy = %q, want strict", cfg.TargetPolicy)
+	}
+}
+
+func TestLoad_RunSettings(t *testing.T) {
+	dir := t.TempDir()
+	writeEnv(t, dir, "DATABASE_URL=postgres://x/y")
+	cfg, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.RunTimeout != 15*time.Minute || cfg.MaxConcurrentRuns != 2 {
+		t.Fatalf("defaults = %s / %d", cfg.RunTimeout, cfg.MaxConcurrentRuns)
+	}
+	writeEnv(t, dir, "DATABASE_URL=postgres://x/y\nRUN_TIMEOUT=forever")
+	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "RUN_TIMEOUT") {
+		t.Fatalf("invalid RUN_TIMEOUT: err = %v", err)
 	}
 }
 
