@@ -1,13 +1,17 @@
 package api
 
 import (
+	"context"
 	"log/slog"
+	"time"
 
+	sentrygin "github.com/getsentry/sentry-go/gin"
 	"github.com/gin-gonic/gin"
 	"golang.org/x/time/rate"
 
 	"github.com/UjjwalVandur/TestBud/internal/api/handlers"
 	"github.com/UjjwalVandur/TestBud/internal/api/middleware"
+	"github.com/UjjwalVandur/TestBud/internal/observability"
 )
 
 // RouterDependencies uses interfaces so the router is testable without concrete
@@ -27,6 +31,8 @@ type RouterDependencies struct {
 	CORSOrigins []string
 	// RateLimit is the per-user request budget; zero value uses the default.
 	RateLimit middleware.RateLimitConfig
+	// Ready reports whether dependencies (the database) are reachable; nil = always ready.
+	Ready func(context.Context) error
 }
 
 // DefaultRateLimit allows a sustained 10 req/s per user with bursts of 40,
@@ -38,11 +44,17 @@ func NewRouter(deps RouterDependencies) *gin.Engine {
 
 	router := gin.New()
 	router.Use(gin.Recovery())
+	// Sentry: captures panics (then re-panics so gin.Recovery answers 500)
+	// and starts a transaction per request, continuing incoming traces.
+	// A no-op when Sentry is not initialised.
+	router.Use(sentrygin.New(sentrygin.Options{Repanic: true}))
+	router.Use(middleware.RequestID())
 	router.Use(requestLogger(deps.Logger))
 	router.Use(middleware.CORS(deps.CORSOrigins))
 
-	healthHandler := handlers.NewHealthHandler()
+	healthHandler := handlers.NewHealthHandler(deps.Ready)
 	router.GET("/health", healthHandler.Check)
+	router.GET("/ready", healthHandler.Ready)
 
 	rl := deps.RateLimit
 	if rl.Burst == 0 {
@@ -94,11 +106,16 @@ func requestLogger(logger *slog.Logger) gin.HandlerFunc {
 	}
 
 	return func(c *gin.Context) {
+		start := time.Now()
 		c.Next()
-		logger.Info("request completed",
+		// request_id is added from the request context by the logger.
+		logger.InfoContext(c.Request.Context(), observability.AccessLogMessage,
 			"method", c.Request.Method,
+			"route", c.FullPath(),
 			"path", c.Request.URL.Path,
 			"status", c.Writer.Status(),
+			"duration_ms", time.Since(start).Milliseconds(),
+			"bytes", c.Writer.Size(),
 		)
 	}
 }

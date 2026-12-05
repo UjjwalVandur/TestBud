@@ -120,14 +120,15 @@ func TestLoad_DoesNotMutateProcessEnv(t *testing.T) {
 func TestValidate(t *testing.T) {
 	valid := func() Config {
 		return Config{
-			AppEnv:            EnvProduction,
-			Port:              "8080",
-			DatabaseURL:       "postgres://x/y",
-			CORSOrigins:       []string{"https://testbud.me"},
-			ClerkSecretKey:    "sk_live_x",
-			TargetPolicy:      TargetPolicyStrict,
-			RunTimeout:        15 * time.Minute,
-			MaxConcurrentRuns: 2,
+			AppEnv:                 EnvProduction,
+			Port:                   "8080",
+			DatabaseURL:            "postgres://x/y",
+			CORSOrigins:            []string{"https://testbud.me"},
+			ClerkSecretKey:         "sk_live_x",
+			TargetPolicy:           TargetPolicyStrict,
+			RunTimeout:             15 * time.Minute,
+			MaxConcurrentRuns:      2,
+			SentryTracesSampleRate: 0.1,
 		}
 	}
 
@@ -143,6 +144,9 @@ func TestValidate(t *testing.T) {
 			c.CORSOrigins = []string{"http://localhost:3000"}
 			c.TargetPolicy = TargetPolicyPermissive
 		}},
+		{name: "sample rate above 1", mutate: func(c *Config) { c.SentryTracesSampleRate = 1.5 }, wantErr: "SENTRY_TRACES_SAMPLE_RATE"},
+		{name: "malformed sentry dsn", mutate: func(c *Config) { c.SentryDSN = "not-a-dsn" }, wantErr: "SENTRY_DSN"},
+		{name: "valid sentry dsn", mutate: func(c *Config) { c.SentryDSN = "https://abc@o1.ingest.us.sentry.io/2" }},
 		{name: "run timeout too short", mutate: func(c *Config) { c.RunTimeout = time.Second }, wantErr: "RUN_TIMEOUT"},
 		{name: "too many concurrent runs", mutate: func(c *Config) { c.MaxConcurrentRuns = 50 }, wantErr: "MAX_CONCURRENT_RUNS"},
 		{name: "unknown target policy", mutate: func(c *Config) { c.TargetPolicy = "open" }, wantErr: "TARGET_POLICY"},
@@ -211,6 +215,26 @@ func TestLoad_RunSettings(t *testing.T) {
 	writeEnv(t, dir, "DATABASE_URL=postgres://x/y\nRUN_TIMEOUT=forever")
 	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "RUN_TIMEOUT") {
 		t.Fatalf("invalid RUN_TIMEOUT: err = %v", err)
+	}
+}
+
+func TestLoad_SentryDefaults(t *testing.T) {
+	dir := t.TempDir()
+	writeEnv(t, dir, "DATABASE_URL=postgres://x/y\nRENDER_GIT_COMMIT=abc123")
+	cfg, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SentryDSN != "" || cfg.SentryTracesSampleRate != 1.0 || cfg.SentryEnvironment != EnvDevelopment || cfg.SentryRelease != "abc123" {
+		t.Fatalf("dev sentry defaults = %+v", cfg)
+	}
+	writeEnv(t, dir, "DATABASE_URL=postgres://x/y\nAPP_ENV=production\nCLERK_SECRET_KEY=sk\nCORS_ORIGINS=https://a.example\nSENTRY_RELEASE=v1")
+	cfg, err = Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SentryTracesSampleRate != 0.1 || cfg.SentryRelease != "v1" || cfg.SentryEnvironment != EnvProduction {
+		t.Fatalf("production sentry defaults = %+v", cfg)
 	}
 }
 

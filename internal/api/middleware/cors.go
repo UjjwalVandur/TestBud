@@ -24,7 +24,9 @@ func CORS(allowedOrigins []string) gin.HandlerFunc {
 		if originSet[origin] {
 			c.Header("Access-Control-Allow-Origin", origin)
 			c.Header("Access-Control-Allow-Credentials", "true")
-			c.Header("Access-Control-Allow-Headers", "X-API-Key, Authorization, Content-Type")
+			// sentry-trace and baggage carry distributed-tracing context from the dashboard.
+			c.Header("Access-Control-Allow-Headers", "X-API-Key, Authorization, Content-Type, X-Request-ID, sentry-trace, baggage")
+			c.Header("Access-Control-Expose-Headers", "X-Request-ID")
 			c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 			c.Header("Access-Control-Max-Age", "86400")
 		}
