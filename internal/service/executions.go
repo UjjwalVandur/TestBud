@@ -6,22 +6,22 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/UjjwalVandur/TestBud/internal/executor"
 	"github.com/UjjwalVandur/TestBud/internal/generator"
 	"github.com/UjjwalVandur/TestBud/internal/models"
 	"github.com/UjjwalVandur/TestBud/internal/netguard"
 	"github.com/UjjwalVandur/TestBud/internal/repository"
+	"github.com/UjjwalVandur/TestBud/internal/runner"
 )
 
 const (
-	maxConcurrentWorkers = 10
-	maxRunsListed        = 50
+	defaultRunsListed = 50
+	maxRunsListed     = 100
+	// maxSchemaExecutions caps the schema-wide (all runs) execution listing.
+	maxSchemaExecutions = 1000
 )
 
 // ExecuteSchemaInput holds the parameters for running all test cases of a schema.
@@ -35,7 +35,8 @@ type ExecuteSchemaInput struct {
 	Variables map[string]string
 }
 
-// ExecutionRunResult summarises the outcome of a test execution run.
+// ExecutionRunResult summarises the outcome of a finished run (legacy
+// synchronous endpoint).
 type ExecutionRunResult struct {
 	RunID    uuid.UUID `json:"run_id"`
 	SchemaID uuid.UUID `json:"schema_id"`
@@ -48,10 +49,10 @@ type ExecutionRunResult struct {
 	Skipped int `json:"skipped"`
 }
 
-// TestExecutor is the interface the service uses to run individual test cases.
-// Matches *executor.Executor but allows test doubles.
-type TestExecutor interface {
-	Execute(ctx context.Context, input executor.ExecutionInput) (models.Execution, error)
+// RunQueue is the background runner (see package runner).
+type RunQueue interface {
+	Submit(job runner.Job) (*runner.Handle, error)
+	Cancel(runID uuid.UUID) bool
 }
 
 // VariablesLookup loads a project's variables.
@@ -71,8 +72,8 @@ type ExecutionServiceDeps struct {
 	RunRepo    repository.RunRepository
 	Ownership  OwnershipLookup
 	Variables  VariablesLookup // optional
-	Executor   TestExecutor
-	// NetPolicy validates target URLs before a run starts (the executor's
+	Runner     RunQueue
+	// NetPolicy validates target URLs before a run is queued (the executor's
 	// dialer enforces the same policy at connect time).
 	NetPolicy netguard.Policy
 	// Targets, when non-nil, requires the target host to be a verified
@@ -82,14 +83,14 @@ type ExecutionServiceDeps struct {
 	Logger  *slog.Logger
 }
 
-// ExecutionService orchestrates concurrent test execution.
+// ExecutionService validates, queues and reports on test runs.
 type ExecutionService struct {
 	schemaRepo repository.SchemaRepository
 	execRepo   repository.ExecutionRepository
 	runRepo    repository.RunRepository
 	access     Access
 	variables  VariablesLookup
-	executor   TestExecutor
+	runner     RunQueue
 	netPolicy  netguard.Policy
 	targets    TargetVerifier
 	limits     Limits
@@ -109,7 +110,7 @@ func NewExecutionService(deps ExecutionServiceDeps) *ExecutionService {
 		runRepo:    deps.RunRepo,
 		access:     NewAccess(deps.Ownership),
 		variables:  deps.Variables,
-		executor:   deps.Executor,
+		runner:     deps.Runner,
 		netPolicy:  deps.NetPolicy,
 		targets:    deps.Targets,
 		limits:     deps.Limits,
@@ -118,31 +119,67 @@ func NewExecutionService(deps ExecutionServiceDeps) *ExecutionService {
 	}
 }
 
-// ExecuteSchemaTests runs all test cases for the given schema concurrently as
-// one Run, streaming each result to the database as it completes.
+// StartRun validates the request, records a queued run and hands it to the
+// background runner. It returns immediately; poll GetRun for progress.
+func (s *ExecutionService) StartRun(ctx context.Context, input ExecuteSchemaInput) (RunItem, error) {
+	run, _, err := s.enqueue(ctx, input)
+	if err != nil {
+		return RunItem{}, err
+	}
+	return toRunItem(*run), nil
+}
+
+// ExecuteSchemaTests is the legacy synchronous API: it queues a run and waits
+// for it to finish. If the caller goes away, the run is cancelled.
 func (s *ExecutionService) ExecuteSchemaTests(ctx context.Context, input ExecuteSchemaInput) (ExecutionRunResult, error) {
-	if err := s.access.Schema(ctx, input.UserID, input.SchemaID); err != nil {
+	run, handle, err := s.enqueue(ctx, input)
+	if err != nil {
 		return ExecutionRunResult{}, err
+	}
+	select {
+	case <-handle.Done():
+	case <-ctx.Done():
+		s.runner.Cancel(run.ID)
+		<-handle.Done()
+	}
+	o := handle.Outcome()
+	if o.Blocked {
+		return ExecutionRunResult{}, Forbidden("target_not_allowed", runner.MsgBlocked)
+	}
+	return ExecutionRunResult{
+		RunID:    run.ID,
+		SchemaID: input.SchemaID,
+		Status:   string(o.Status),
+		Total:    o.Total,
+		Passed:   o.Passed,
+		Failed:   o.Failed,
+		Skipped:  o.Skipped,
+	}, nil
+}
+
+// enqueue performs every check that can fail fast, then creates and submits the run.
+func (s *ExecutionService) enqueue(ctx context.Context, input ExecuteSchemaInput) (*models.Run, *runner.Handle, error) {
+	if err := s.access.Schema(ctx, input.UserID, input.SchemaID); err != nil {
+		return nil, nil, err
 	}
 
 	targetURL, err := s.netPolicy.ValidateURL(input.TargetURL)
 	if err != nil {
 		if netguard.IsBlocked(err) {
-			return ExecutionRunResult{}, Forbidden("target_not_allowed", "target URL points to a private or reserved address")
+			return nil, nil, Forbidden("target_not_allowed", "target URL points to a private or reserved address")
 		}
-		return ExecutionRunResult{}, Invalid("target_url: %s", err.Error())
+		return nil, nil, Invalid("target_url: %s", err.Error())
 	}
-
 	if err := ValidateVariables(input.Variables); err != nil {
-		return ExecutionRunResult{}, err
+		return nil, nil, err
 	}
 
 	schema, err := s.schemaRepo.FindByID(ctx, input.SchemaID)
 	if err != nil {
-		return ExecutionRunResult{}, err
+		return nil, nil, err
 	}
 	if schema == nil {
-		return ExecutionRunResult{}, NotFound("schema")
+		return nil, nil, NotFound("schema")
 	}
 
 	// Project variables, overridden by per-run variables.
@@ -150,7 +187,7 @@ func (s *ExecutionService) ExecuteSchemaTests(ctx context.Context, input Execute
 	if s.variables != nil {
 		projectVars, err := s.variables.ProjectVariables(ctx, schema.ProjectID)
 		if err != nil {
-			return ExecutionRunResult{}, err
+			return nil, nil, err
 		}
 		for k, v := range projectVars {
 			variables[k] = v
@@ -164,176 +201,80 @@ func (s *ExecutionService) ExecuteSchemaTests(ctx context.Context, input Execute
 		host := targetURL.Hostname()
 		ok, err := s.targets.IsHostVerified(ctx, schema.ProjectID, host)
 		if err != nil {
-			return ExecutionRunResult{}, err
+			return nil, nil, err
 		}
 		if !ok {
-			return ExecutionRunResult{}, Forbidden("target_not_verified",
+			return nil, nil, Forbidden("target_not_verified",
 				fmt.Sprintf("target host %q is not verified for this project; add it as a project target and complete verification first", host))
 		}
 	}
 
 	if err := s.checkRunQuota(ctx, input.UserID); err != nil {
-		return ExecutionRunResult{}, err
+		return nil, nil, err
 	}
 
 	endpoints, err := s.schemaRepo.GetEndpointsWithTestCases(ctx, input.SchemaID)
 	if err != nil {
-		return ExecutionRunResult{}, fmt.Errorf("load endpoints: %w", err)
+		return nil, nil, fmt.Errorf("load endpoints: %w", err)
 	}
-
-	type workItem struct {
-		endpoint models.Endpoint
-		testCase models.TestCase
-	}
-	var items []workItem
+	var items []runner.WorkItem
 	for _, ep := range endpoints {
 		for _, tc := range ep.TestCases {
-			items = append(items, workItem{endpoint: ep, testCase: tc})
+			items = append(items, runner.WorkItem{Endpoint: ep, TestCase: tc})
 		}
 	}
 	if s.limits.MaxTestCasesPerRun > 0 && len(items) > s.limits.MaxTestCasesPerRun {
-		return ExecutionRunResult{}, QuotaExceeded("run_too_large",
+		return nil, nil, QuotaExceeded("run_too_large",
 			fmt.Sprintf("schema has %d test cases; a run may execute at most %d", len(items), s.limits.MaxTestCasesPerRun))
 	}
 
+	now := s.now()
 	run := &models.Run{
-		SchemaID:    input.SchemaID,
-		TriggeredBy: input.UserID,
-		TargetURL:   targetURL.String(),
-		Status:      models.RunStatusRunning,
-		StartedAt:   s.now(),
+		SchemaID:     input.SchemaID,
+		TriggeredBy:  input.UserID,
+		TargetURL:    targetURL.String(),
+		Status:       models.RunStatusQueued,
+		PlannedTotal: len(items),
+		QueuedAt:     now,
+		StartedAt:    now,
 	}
 	if err := s.runRepo.CreateRun(ctx, run); err != nil {
 		if errors.Is(err, repository.ErrDuplicate) {
-			return ExecutionRunResult{}, Conflict("run_in_progress", "another run is already in progress for your account")
+			return nil, nil, Conflict("run_in_progress", "another run is already queued or running for your account")
 		}
-		return ExecutionRunResult{}, err
+		return nil, nil, err
 	}
 
-	// Results are persisted and the run is finalised even if the client
-	// disconnects; cancellation still stops dispatching new requests.
-	persistCtx := context.WithoutCancel(ctx)
-	runCtx, cancelRun := context.WithCancel(ctx)
-	defer cancelRun()
-
-	var blocked atomic.Bool
-	var skipped atomic.Int64
-	sem := make(chan struct{}, maxConcurrentWorkers)
-	resultsCh := make(chan models.Execution, maxConcurrentWorkers)
-
-	// Dispatch workers in a separate goroutine so the collector below can
-	// drain resultsCh concurrently — prevents deadlock when the channel fills.
-	go func() {
-		var wg sync.WaitGroup
-		for _, item := range items {
-			if runCtx.Err() != nil {
-				break
-			}
-			wg.Add(1)
-			sem <- struct{}{} // Acquire semaphore slot.
-			go func(ep models.Endpoint, tc models.TestCase) {
-				defer wg.Done()
-				defer func() { <-sem }() // Release semaphore slot.
-
-				if runCtx.Err() != nil {
-					return
-				}
-
-				result, err := s.executor.Execute(runCtx, executor.ExecutionInput{
-					TargetURL:      targetURL.String(),
-					Endpoint:       ep,
-					TestCase:       tc,
-					AuthHeaders:    input.AuthHeaders,
-					AltAuthHeaders: input.AltAuthHeaders,
-					Variables:      variables,
-				})
-				if err != nil {
-					if errors.Is(err, executor.ErrSkipped) {
-						skipped.Add(1)
-						return
-					}
-					if netguard.IsBlocked(err) {
-						// Target resolved to a disallowed address: abort the whole run.
-						blocked.Store(true)
-						cancelRun()
-						return
-					}
-					if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-						return // run cancelled; nothing to record
-					}
-					s.logger.Error("execute test case failed",
-						"error", err,
-						"run_id", run.ID,
-						"test_case_id", tc.ID,
-					)
-					return
-				}
-
-				resultsCh <- result
-			}(item.endpoint, item.testCase)
+	handle, err := s.runner.Submit(runner.Job{
+		RunID:          run.ID,
+		TargetURL:      targetURL.String(),
+		Items:          items,
+		AuthHeaders:    input.AuthHeaders,
+		AltAuthHeaders: input.AltAuthHeaders,
+		Variables:      variables,
+	})
+	if err != nil {
+		// Never leave a queued run behind that nothing will execute.
+		finished := s.now()
+		run.Status, run.Error, run.FinishedAt = models.RunStatusFailed, "the server is busy; try again shortly", &finished
+		if ferr := s.runRepo.FinishRun(context.WithoutCancel(ctx), run); ferr != nil {
+			s.logger.Error("fail unqueued run", "error", ferr, "run_id", run.ID)
 		}
-		wg.Wait()
-		close(resultsCh)
-	}()
-
-	// Collector: stream each result to the database as it arrives.
-	var total, passed, failed int
-	for result := range resultsCh {
-		total++
-		if result.Passed {
-			passed++
-		} else {
-			failed++
+		if errors.Is(err, runner.ErrQueueFull) {
+			return nil, nil, QuotaExceeded("server_busy", "too many runs are queued right now; try again shortly")
 		}
-
-		result.RunID = &run.ID
-		if err := s.execRepo.CreateExecution(persistCtx, &result); err != nil {
-			s.logger.Error("persist execution failed",
-				"error", err,
-				"run_id", run.ID,
-				"test_case_id", result.TestCaseID,
-			)
-		}
+		return nil, nil, &Error{Kind: KindConflict, Code: "server_unavailable", Message: "the server is restarting; try again shortly", Err: err}
 	}
-
-	finished := s.now()
-	run.Total, run.Passed, run.Failed, run.Skipped = total, passed, failed, int(skipped.Load())
-	run.FinishedAt = &finished
-	run.Status = models.RunStatusCompleted
-	switch {
-	case blocked.Load():
-		run.Status = models.RunStatusFailed
-		run.Error = "target resolved to a private or reserved address"
-	case ctx.Err() != nil:
-		run.Status = models.RunStatusFailed
-		run.Error = "run cancelled before completion"
-	}
-	if err := s.runRepo.FinishRun(persistCtx, run); err != nil {
-		s.logger.Error("finish run failed", "error", err, "run_id", run.ID)
-	}
-
-	if blocked.Load() {
-		return ExecutionRunResult{}, Forbidden("target_not_allowed", "target resolved to a private or reserved address")
-	}
-
-	return ExecutionRunResult{
-		RunID:    run.ID,
-		SchemaID: input.SchemaID,
-		Status:   string(run.Status),
-		Total:    total,
-		Passed:   passed,
-		Failed:   failed,
-		Skipped:  run.Skipped,
-	}, nil
+	return run, handle, nil
 }
 
 func (s *ExecutionService) checkRunQuota(ctx context.Context, userID uuid.UUID) error {
-	running, err := s.runRepo.HasRunningRun(ctx, userID)
+	active, err := s.runRepo.HasActiveRun(ctx, userID)
 	if err != nil {
 		return err
 	}
-	if running {
-		return Conflict("run_in_progress", "another run is already in progress for your account")
+	if active {
+		return Conflict("run_in_progress", "another run is already queued or running for your account")
 	}
 	if s.limits.MaxRunsPerUserPerDay > 0 {
 		n, err := s.runRepo.CountRunsByUserSince(ctx, userID, s.now().Add(-24*time.Hour))
@@ -347,49 +288,114 @@ func (s *ExecutionService) checkRunQuota(ctx context.Context, userID uuid.UUID) 
 	return nil
 }
 
-// RunItem is a run in the dashboard run history.
+// RunItem is the API representation of a run.
 type RunItem struct {
-	RunID      uuid.UUID `json:"run_id"`
-	SchemaID   uuid.UUID `json:"schema_id"`
-	TargetURL  string    `json:"target_url"`
-	Status     string    `json:"status"`
-	Total      int       `json:"total"`
-	Passed     int       `json:"passed"`
-	Failed     int       `json:"failed"`
-	Skipped    int       `json:"skipped"`
-	Error      string    `json:"error,omitempty"`
-	StartedAt  string    `json:"started_at"`
-	FinishedAt *string   `json:"finished_at"`
+	RunID     uuid.UUID `json:"run_id"`
+	SchemaID  uuid.UUID `json:"schema_id"`
+	TargetURL string    `json:"target_url"`
+	// Status is queued, running, completed, failed or cancelled.
+	Status string `json:"status"`
+	// PlannedTotal is how many test cases the run will execute; Total counts
+	// those executed so far (progress while running).
+	PlannedTotal int     `json:"planned_total"`
+	Total        int     `json:"total"`
+	Passed       int     `json:"passed"`
+	Failed       int     `json:"failed"`
+	Skipped      int     `json:"skipped"`
+	Error        string  `json:"error,omitempty"`
+	QueuedAt     string  `json:"queued_at"`
+	StartedAt    string  `json:"started_at"`
+	FinishedAt   *string `json:"finished_at"`
 }
 
-// ListRuns returns the most recent runs for a schema.
-func (s *ExecutionService) ListRuns(ctx context.Context, userID, schemaID uuid.UUID) ([]RunItem, error) {
+func toRunItem(r models.Run) RunItem {
+	item := RunItem{
+		RunID:        r.ID,
+		SchemaID:     r.SchemaID,
+		TargetURL:    r.TargetURL,
+		Status:       string(r.Status),
+		PlannedTotal: r.PlannedTotal,
+		Total:        r.Total,
+		Passed:       r.Passed,
+		Failed:       r.Failed,
+		Skipped:      r.Skipped,
+		Error:        r.Error,
+		QueuedAt:     formatTime(r.QueuedAt),
+		StartedAt:    formatTime(r.StartedAt),
+	}
+	if r.FinishedAt != nil {
+		f := formatTime(*r.FinishedAt)
+		item.FinishedAt = &f
+	}
+	return item
+}
+
+// GetRun returns one run (with live progress while it executes).
+func (s *ExecutionService) GetRun(ctx context.Context, userID, runID uuid.UUID) (RunItem, error) {
+	if err := s.access.Run(ctx, userID, runID); err != nil {
+		return RunItem{}, err
+	}
+	run, err := s.runRepo.FindRunByID(ctx, runID)
+	if err != nil {
+		return RunItem{}, err
+	}
+	if run == nil {
+		return RunItem{}, NotFound("run")
+	}
+	return toRunItem(*run), nil
+}
+
+// CancelRun cancels a queued or running run. Cancelling a finished run is a
+// no-op that returns its final state.
+func (s *ExecutionService) CancelRun(ctx context.Context, userID, runID uuid.UUID) (RunItem, error) {
+	if err := s.access.Run(ctx, userID, runID); err != nil {
+		return RunItem{}, err
+	}
+	run, err := s.runRepo.FindRunByID(ctx, runID)
+	if err != nil {
+		return RunItem{}, err
+	}
+	if run == nil {
+		return RunItem{}, NotFound("run")
+	}
+	if !run.Status.IsActive() {
+		return toRunItem(*run), nil
+	}
+	if !s.runner.Cancel(runID) {
+		// Active in the database but unknown to this process (e.g. orphaned
+		// by a crash before boot recovery ran): finalise it directly.
+		finished := s.now()
+		run.Status, run.Error, run.FinishedAt = models.RunStatusCancelled, runner.MsgCancelled, &finished
+		if err := s.runRepo.FinishRun(ctx, run); err != nil {
+			return RunItem{}, err
+		}
+		return toRunItem(*run), nil
+	}
+	// The runner finalises the run asynchronously; report the request.
+	run.Status = models.RunStatusCancelled
+	run.Error = runner.MsgCancelled
+	return toRunItem(*run), nil
+}
+
+// ListRuns returns a page of runs for a schema, newest first. Pass the last
+// item's queued_at as before to fetch the next page.
+func (s *ExecutionService) ListRuns(ctx context.Context, userID, schemaID uuid.UUID, before *time.Time, limit int) ([]RunItem, error) {
 	if err := s.access.Schema(ctx, userID, schemaID); err != nil {
 		return nil, err
 	}
-	runs, err := s.runRepo.ListRunsBySchema(ctx, schemaID, maxRunsListed)
+	if limit <= 0 {
+		limit = defaultRunsListed
+	}
+	if limit > maxRunsListed {
+		limit = maxRunsListed
+	}
+	runs, err := s.runRepo.ListRunsBySchema(ctx, schemaID, before, limit)
 	if err != nil {
 		return nil, err
 	}
 	items := make([]RunItem, 0, len(runs))
 	for _, r := range runs {
-		item := RunItem{
-			RunID:     r.ID,
-			SchemaID:  r.SchemaID,
-			TargetURL: r.TargetURL,
-			Status:    string(r.Status),
-			Total:     r.Total,
-			Passed:    r.Passed,
-			Failed:    r.Failed,
-			Skipped:   r.Skipped,
-			Error:     r.Error,
-			StartedAt: formatTime(r.StartedAt),
-		}
-		if r.FinishedAt != nil {
-			f := formatTime(*r.FinishedAt)
-			item.FinishedAt = &f
-		}
-		items = append(items, item)
+		items = append(items, toRunItem(r))
 	}
 	return items, nil
 }
@@ -449,7 +455,7 @@ func (s *ExecutionService) ListExecutions(ctx context.Context, userID, schemaID,
 		}
 		executions, err = s.execRepo.GetExecutionsByRunID(ctx, runID)
 	} else {
-		executions, err = s.execRepo.GetExecutionsBySchemaID(ctx, schemaID)
+		executions, err = s.execRepo.GetExecutionsBySchemaID(ctx, schemaID, maxSchemaExecutions)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("list executions: %w", err)
@@ -473,7 +479,7 @@ func (s *ExecutionService) ListExecutions(ctx context.Context, userID, schemaID,
 			ActualStatus: ex.ActualStatus,
 			ResponseMs:   ex.ResponseMs,
 			Passed:       ex.Passed,
-			RanAt:        ex.RanAt.UTC().Format("2006-01-02T15:04:05Z"),
+			RanAt:        formatTime(ex.RanAt),
 		}
 		// Populate test case context if preloaded.
 		if ex.TestCase.ID != uuid.Nil {

@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangleIcon, ChevronRightIcon } from "lucide-react";
+import { AlertTriangleIcon, ChevronRightIcon, SquareIcon } from "lucide-react";
 import { useParams } from "next/navigation";
 import { useMemo, useState } from "react";
 
@@ -9,8 +9,10 @@ import { ErrorState, StatCard, TableSkeleton } from "@/components/app/states";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { formatDateTime, formatDuration, passRate, pct } from "@/lib/format";
-import { useExecutions, useRuns } from "@/lib/queries";
-import type { ExecutionItem } from "@/lib/types";
+import { Progress } from "@/components/ui/progress";
+import { useCancelRun, useExecutions, useRun } from "@/lib/queries";
+import { isActiveRun, type ExecutionItem } from "@/lib/types";
+import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 
 type ResultFilter = "all" | "failed" | "passed";
@@ -18,9 +20,11 @@ const CATEGORIES = ["all", "positive", "negative", "boundary", "security"] as co
 
 export default function RunDetailPage() {
   const { id, runId } = useParams<{ id: string; runId: string }>();
-  const runs = useRuns(id);
-  const executions = useExecutions(id, runId);
-  const run = runs.data?.find((r) => r.run_id === runId);
+  const runQuery = useRun(runId);
+  const run = runQuery.data;
+  const active = run ? isActiveRun(run.status) : false;
+  const executions = useExecutions(id, runId, active);
+  const cancel = useCancelRun(id);
 
   const [result, setResult] = useState<ResultFilter>("failed");
   const [category, setCategory] = useState<(typeof CATEGORIES)[number]>("all");
@@ -33,10 +37,10 @@ export default function RunDetailPage() {
       .sort((a, b) => Number(a.passed) - Number(b.passed) || a.category.localeCompare(b.category) || a.name.localeCompare(b.name));
   }, [executions.data, result, category]);
 
-  if (runs.isPending || executions.isPending) return <TableSkeleton />;
-  if (runs.error) return <ErrorState error={runs.error} />;
+  if (runQuery.isPending || executions.isPending) return <TableSkeleton />;
+  if (runQuery.error) return <ErrorState error={runQuery.error} title="Run not found" />;
   if (executions.error) return <ErrorState error={executions.error} />;
-  if (!run) return <ErrorState error="This run no longer exists (runs are kept for 90 days)." title="Run not found" />;
+  if (!run) return null;
 
   const summary = executions.data.summary;
   const failedCount = executions.data.executions.filter((e) => !e.passed).length;
@@ -45,14 +49,44 @@ export default function RunDetailPage() {
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-center gap-3 text-sm">
         <RunStatusBadge status={run.status} />
-        <span className="text-muted-foreground">{formatDateTime(run.started_at)}</span>
+        <span className="text-muted-foreground">{formatDateTime(run.queued_at)}</span>
         <span className="text-muted-foreground">·</span>
         <code className="text-xs">{run.target_url}</code>
         <span className="text-muted-foreground">·</span>
         <span className="text-muted-foreground">{formatDuration(run.started_at, run.finished_at)}</span>
+        {active && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="ml-auto"
+            disabled={cancel.isPending}
+            onClick={() =>
+              cancel.mutate(run.run_id, {
+                onSuccess: () => toast.success("Run cancelled"),
+                onError: (e) => toast.error(e.message),
+              })
+            }
+          >
+            <SquareIcon /> Cancel run
+          </Button>
+        )}
       </div>
 
-      {run.error && (
+      {active && (
+        <div className="flex flex-col gap-2 rounded-lg border p-4">
+          <div className="flex items-center justify-between text-sm">
+            <span className="font-medium">
+              {run.status === "queued" ? "Waiting for a free run slot…" : "Running tests…"}
+            </span>
+            <span className="tabular-nums text-muted-foreground">
+              {run.total + run.skipped} / {run.planned_total}
+            </span>
+          </div>
+          <Progress value={run.planned_total ? ((run.total + run.skipped) / run.planned_total) * 100 : 0} />
+        </div>
+      )}
+
+      {run.error && run.status !== "cancelled" && (
         <Alert variant="destructive">
           <AlertTriangleIcon />
           <AlertTitle>Run did not complete</AlertTitle>
@@ -90,7 +124,13 @@ export default function RunDetailPage() {
 
       {rows.length === 0 ? (
         <p className="rounded-lg border py-10 text-center text-sm text-muted-foreground">
-          {result === "failed" ? "No failures in this view." : "No test cases match these filters."}
+          {active
+            ? result === "failed"
+              ? "No failures yet."
+              : "Results appear here as tests finish."
+            : result === "failed"
+              ? "No failures in this view."
+              : "No test cases match these filters."}
         </p>
       ) : (
         <ul className="divide-y overflow-hidden rounded-lg border">

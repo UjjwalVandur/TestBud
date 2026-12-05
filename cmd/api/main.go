@@ -20,6 +20,7 @@ import (
 	"github.com/UjjwalVandur/TestBud/internal/netguard"
 	"github.com/UjjwalVandur/TestBud/internal/parser"
 	"github.com/UjjwalVandur/TestBud/internal/repository"
+	"github.com/UjjwalVandur/TestBud/internal/runner"
 	"github.com/UjjwalVandur/TestBud/internal/service"
 )
 
@@ -67,13 +68,21 @@ func main() {
 	}
 
 	schemaService := service.NewSchemaService(parser.NewParser(), schemaRepo, projectRepo, generator.NewGenerator(), limits)
+	// Background runner: executes queued runs in-process. Credentials stay in
+	// memory; anything interrupted is failed at shutdown or at next boot.
+	runCfg := runner.DefaultConfig()
+	runCfg.RunTimeout = cfg.RunTimeout
+	runCfg.MaxConcurrentRuns = cfg.MaxConcurrentRuns
+	testRunner := runner.New(runCfg, executor.NewExecutor(netPolicy), runStore{runRepo, execRepo}, logger)
+	testRunner.Start()
+
 	executionService := service.NewExecutionService(service.ExecutionServiceDeps{
 		SchemaRepo: schemaRepo,
 		ExecRepo:   execRepo,
 		RunRepo:    runRepo,
 		Ownership:  projectRepo,
 		Variables:  projectRepo,
-		Executor:   executor.NewExecutor(netPolicy),
+		Runner:     testRunner,
 		NetPolicy:  netPolicy,
 		Targets:    targetVerifier,
 		Limits:     limits,
@@ -156,12 +165,23 @@ func main() {
 	defer stop()
 	<-shutdownCtx.Done()
 
-	// Graceful shutdown: stop retention goroutine first, then the HTTP server.
+	// Graceful shutdown: stop retention, then the runner (active runs are
+	// finalised as failed with their partial results, which also releases any
+	// legacy synchronous requests waiting on them), then the HTTP server.
 	close(retentionStop)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	if err := testRunner.Shutdown(ctx); err != nil {
+		logger.Error("runner shutdown failed", "error", err)
+	}
 	if err := server.Shutdown(ctx); err != nil {
 		logger.Error("api server shutdown failed", "error", err)
 	}
+}
+
+// runStore adapts the run and execution repositories to runner.Store.
+type runStore struct {
+	*repository.GormRunRepository
+	*repository.GormExecutionRepository
 }

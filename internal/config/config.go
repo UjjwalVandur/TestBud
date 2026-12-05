@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Supported values for APP_ENV.
@@ -35,6 +36,10 @@ type Config struct {
 	CORSOrigins    []string
 	ClerkSecretKey string
 	TargetPolicy   string
+	// RunTimeout caps how long one test run may execute.
+	RunTimeout time.Duration
+	// MaxConcurrentRuns is how many runs execute at the same time.
+	MaxConcurrentRuns int
 }
 
 // StrictTargets reports whether test targets must be public and verified.
@@ -99,6 +104,18 @@ func Load(dir string) (Config, error) {
 		TargetPolicy:   strings.ToLower(strings.TrimSpace(get("TARGET_POLICY", defaultPolicy))),
 	}
 
+	var parseErrs []error
+	timeout, err := time.ParseDuration(strings.TrimSpace(get("RUN_TIMEOUT", "15m")))
+	if err != nil {
+		parseErrs = append(parseErrs, fmt.Errorf("RUN_TIMEOUT must be a duration like 15m (got %q)", get("RUN_TIMEOUT", "")))
+	}
+	cfg.RunTimeout = timeout
+	concurrent, err := strconv.Atoi(strings.TrimSpace(get("MAX_CONCURRENT_RUNS", "2")))
+	if err != nil {
+		parseErrs = append(parseErrs, fmt.Errorf("MAX_CONCURRENT_RUNS must be a number (got %q)", get("MAX_CONCURRENT_RUNS", "")))
+	}
+	cfg.MaxConcurrentRuns = concurrent
+
 	for _, part := range strings.Split(get("CORS_ORIGINS", "http://localhost:3000"), ",") {
 		if part = strings.TrimSpace(part); part != "" {
 			cfg.CORSOrigins = append(cfg.CORSOrigins, part)
@@ -106,7 +123,10 @@ func Load(dir string) (Config, error) {
 	}
 
 	if err := cfg.Validate(); err != nil {
-		return Config{}, err
+		return Config{}, errors.Join(append(parseErrs, err)...)
+	}
+	if len(parseErrs) > 0 {
+		return Config{}, fmt.Errorf("invalid configuration: %w", errors.Join(parseErrs...))
 	}
 	return cfg, nil
 }
@@ -131,6 +151,13 @@ func (c Config) Validate() error {
 	case TargetPolicyStrict, TargetPolicyPermissive:
 	default:
 		errs = append(errs, fmt.Errorf("TARGET_POLICY must be %q or %q (got %q)", TargetPolicyStrict, TargetPolicyPermissive, c.TargetPolicy))
+	}
+
+	if c.RunTimeout < time.Minute || c.RunTimeout > 2*time.Hour {
+		errs = append(errs, fmt.Errorf("RUN_TIMEOUT must be between 1m and 2h (got %s)", c.RunTimeout))
+	}
+	if c.MaxConcurrentRuns < 1 || c.MaxConcurrentRuns > 20 {
+		errs = append(errs, fmt.Errorf("MAX_CONCURRENT_RUNS must be between 1 and 20 (got %d)", c.MaxConcurrentRuns))
 	}
 
 	if c.DatabaseURL == "" {

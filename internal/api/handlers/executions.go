@@ -3,6 +3,8 @@ package handlers
 import (
 	"context"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -14,7 +16,10 @@ import (
 type ExecutionService interface {
 	ExecuteSchemaTests(ctx context.Context, input service.ExecuteSchemaInput) (service.ExecutionRunResult, error)
 	ListExecutions(ctx context.Context, userID, schemaID, runID uuid.UUID) (*service.ExecutionListResult, error)
-	ListRuns(ctx context.Context, userID, schemaID uuid.UUID) ([]service.RunItem, error)
+	StartRun(ctx context.Context, input service.ExecuteSchemaInput) (service.RunItem, error)
+	GetRun(ctx context.Context, userID, runID uuid.UUID) (service.RunItem, error)
+	CancelRun(ctx context.Context, userID, runID uuid.UUID) (service.RunItem, error)
+	ListRuns(ctx context.Context, userID, schemaID uuid.UUID, before *time.Time, limit int) ([]service.RunItem, error)
 }
 
 // ExecutionHandler handles API requests for test execution.
@@ -38,7 +43,8 @@ type executeRequest struct {
 	Variables map[string]string `json:"variables"`
 }
 
-// Execute triggers test execution for all test cases under the given schema.
+// Execute runs all test cases and waits for the result (legacy synchronous
+// API; prefer StartRun + GetRun). Large suites can exceed proxy timeouts.
 //
 //	POST /api/schemas/:id/executions
 func (h *ExecutionHandler) Execute(c *gin.Context) {
@@ -114,9 +120,83 @@ func (h *ExecutionHandler) List(c *gin.Context) {
 	c.JSON(http.StatusOK, result)
 }
 
-// ListRuns returns the most recent runs for the specified schema.
+// StartRun queues a run and returns immediately (202). Poll GetRun for progress.
 //
-//	GET /api/schemas/:id/runs
+//	POST /api/schemas/:id/runs
+func (h *ExecutionHandler) StartRun(c *gin.Context) {
+	userID, ok := requireUser(c)
+	if !ok {
+		return
+	}
+	schemaID, ok := uuidParam(c, "id")
+	if !ok {
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxExecuteBodyBytes)
+	var req executeRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		respondBadRequest(c, "request body must be JSON with a target_url")
+		return
+	}
+	run, err := h.service.StartRun(c.Request.Context(), service.ExecuteSchemaInput{
+		UserID:         userID,
+		SchemaID:       schemaID,
+		TargetURL:      req.TargetURL,
+		AuthHeaders:    req.AuthHeaders,
+		AltAuthHeaders: req.AltAuthHeaders,
+		Variables:      req.Variables,
+	})
+	if err != nil {
+		respondError(c, err)
+		return
+	}
+	c.Header("Location", "/api/runs/"+run.RunID.String())
+	c.JSON(http.StatusAccepted, run)
+}
+
+// GetRun returns a run's status and progress.
+//
+//	GET /api/runs/:run_id
+func (h *ExecutionHandler) GetRun(c *gin.Context) {
+	userID, ok := requireUser(c)
+	if !ok {
+		return
+	}
+	runID, ok := uuidParam(c, "run_id")
+	if !ok {
+		return
+	}
+	run, err := h.service.GetRun(c.Request.Context(), userID, runID)
+	if err != nil {
+		respondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, run)
+}
+
+// CancelRun cancels a queued or running run.
+//
+//	POST /api/runs/:run_id/cancel
+func (h *ExecutionHandler) CancelRun(c *gin.Context) {
+	userID, ok := requireUser(c)
+	if !ok {
+		return
+	}
+	runID, ok := uuidParam(c, "run_id")
+	if !ok {
+		return
+	}
+	run, err := h.service.CancelRun(c.Request.Context(), userID, runID)
+	if err != nil {
+		respondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, run)
+}
+
+// ListRuns returns a page of runs for the schema, newest first.
+//
+//	GET /api/schemas/:id/runs?limit=50&before=<queued_at of the last item>
 func (h *ExecutionHandler) ListRuns(c *gin.Context) {
 	if h.service == nil {
 		respondError(c, errNotConfigured)
@@ -131,7 +211,26 @@ func (h *ExecutionHandler) ListRuns(c *gin.Context) {
 		return
 	}
 
-	runs, err := h.service.ListRuns(c.Request.Context(), userID, schemaID)
+	limit := 0
+	if raw := c.Query("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 {
+			respondBadRequest(c, "limit must be a positive integer")
+			return
+		}
+		limit = n
+	}
+	var before *time.Time
+	if raw := c.Query("before"); raw != "" {
+		t, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			respondBadRequest(c, "before must be an RFC 3339 timestamp")
+			return
+		}
+		before = &t
+	}
+
+	runs, err := h.service.ListRuns(c.Request.Context(), userID, schemaID, before, limit)
 	if err != nil {
 		respondError(c, err)
 		return

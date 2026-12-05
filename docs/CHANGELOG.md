@@ -7,6 +7,26 @@ and this project adheres to semantic versioning once releases begin.
 
 ## [Unreleased]
 
+### Phase 4: Asynchronous runs (2026-12-06)
+#### Added
+- `internal/runner`: a background run engine. It's a bounded in-memory queue with `MAX_CONCURRENT_RUNS` run slots, a worker pool per run, a timeout per run (`RUN_TIMEOUT`), cancellation, and progress written every second.
+- API:
+  - `POST /api/schemas/:id/runs` returns `202` with a queued run and a `Location` header;
+  - `GET /api/runs/:id` returns status and progress;
+  - `POST /api/runs/:id/cancel`;
+  - `GET /api/schemas/:id/runs` is cursor-paginated (`limit`, `before`).
+- Run statuses `queued` and `cancelled`, `planned_total`, and `queued_at` (migration 00007). A partial unique index allows one active (queued or running) run per user.
+- Dashboard: runs start instantly and open a live run page with a progress bar and a Cancel button. Run history polls while a run is active and pages through older runs.
+- CLI: starts the run, polls with progress output, cancels on `--timeout`, and treats failed or cancelled runs as infrastructure errors (exit 2).
+#### Changed
+- Credentials remain in memory only, so a run interrupted by shutdown or a crash is finalised as failed with its partial results (at shutdown, or at the next boot) and is not resumed.
+- On shutdown the runner stops before the HTTP server, so legacy synchronous requests waiting on a run are released.
+- `POST /api/schemas/:id/executions` is now "start, then wait" (legacy, synchronous). Schema-wide execution listings are capped at the newest 1,000.
+- Retention keys on `queued_at` and never deletes active runs.
+#### Fixed
+- CLI: the blank line before the exit summary was written to stdout instead of the output writer.
+
+
 ### Phase 3: Frontend rebuild (2026-12-05)
 #### Added
 - Public landing page (`/`) explaining the product, with an illustrative run, a how-it-works section, features, CI usage and an FAQ. Every claim describes current behaviour; there are no invented logos, testimonials or metrics.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/UjjwalVandur/TestBud/internal/models"
 	"github.com/UjjwalVandur/TestBud/internal/netguard"
 	"github.com/UjjwalVandur/TestBud/internal/repository"
+	"github.com/UjjwalVandur/TestBud/internal/runner"
 )
 
 // --- Fake SchemaRepository for execution tests ---
@@ -53,7 +55,7 @@ func (f *fakeExecRepo) CreateExecution(_ context.Context, exec *models.Execution
 	return nil
 }
 
-func (f *fakeExecRepo) GetExecutionsBySchemaID(_ context.Context, _ uuid.UUID) ([]models.Execution, error) {
+func (f *fakeExecRepo) GetExecutionsBySchemaID(_ context.Context, _ uuid.UUID, _ int) ([]models.Execution, error) {
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -78,6 +80,7 @@ func (f *fakeExecRepo) GetExecutionsByRunID(_ context.Context, runID uuid.UUID) 
 
 type fakeRunRepo struct {
 	repository.RunRepository
+	mu         sync.Mutex
 	created    []*models.Run
 	finished   []*models.Run
 	running    bool
@@ -88,6 +91,8 @@ type fakeRunRepo struct {
 }
 
 func (f *fakeRunRepo) CreateRun(_ context.Context, run *models.Run) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.createErr != nil {
 		return f.createErr
 	}
@@ -99,12 +104,24 @@ func (f *fakeRunRepo) CreateRun(_ context.Context, run *models.Run) error {
 }
 
 func (f *fakeRunRepo) FinishRun(_ context.Context, run *models.Run) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	cp := *run
 	f.finished = append(f.finished, &cp)
 	return nil
 }
 
-func (f *fakeRunRepo) HasRunningRun(context.Context, uuid.UUID) (bool, error) { return f.running, nil }
+func (f *fakeRunRepo) MarkRunStarted(context.Context, uuid.UUID, time.Time) error { return nil }
+
+func (f *fakeRunRepo) UpdateRunProgress(context.Context, uuid.UUID, int, int, int) error { return nil }
+
+func (f *fakeRunRepo) HasActiveRun(context.Context, uuid.UUID) (bool, error) { return f.running, nil }
+
+func (f *fakeRunRepo) finishedRuns() []*models.Run {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]*models.Run(nil), f.finished...)
+}
 
 func (f *fakeRunRepo) CountRunsByUserSince(context.Context, uuid.UUID, time.Time) (int64, error) {
 	return f.runsToday, nil
@@ -114,7 +131,7 @@ func (f *fakeRunRepo) FindRunByID(_ context.Context, id uuid.UUID) (*models.Run,
 	return f.runsByID[id], nil
 }
 
-func (f *fakeRunRepo) ListRunsBySchema(context.Context, uuid.UUID, int) ([]models.Run, error) {
+func (f *fakeRunRepo) ListRunsBySchema(context.Context, uuid.UUID, *time.Time, int) ([]models.Run, error) {
 	return f.listResult, nil
 }
 
@@ -128,14 +145,28 @@ func (f fakeTargets) IsHostVerified(context.Context, uuid.UUID, string) (bool, e
 
 var testUser = uuid.New()
 
+// testStore adapts the fake repositories to runner.Store.
+type testStore struct {
+	*fakeRunRepo
+	*fakeExecRepo
+}
+
+// newTestRunner starts a real background runner around a fake executor.
+func newTestRunner(exec runner.Executor, runs *fakeRunRepo, execRepo *fakeExecRepo) *runner.Runner {
+	r := runner.New(runner.Config{WorkersPerRun: 10, ProgressInterval: 5 * time.Millisecond}, exec, testStore{runs, execRepo}, slog.Default())
+	r.Start()
+	return r
+}
+
 // newExecSvc builds a permissive-policy service where every resource is owned by testUser.
-func newExecSvc(schemaRepo repository.SchemaRepository, execRepo repository.ExecutionRepository, exec TestExecutor) *ExecutionService {
+func newExecSvc(schemaRepo repository.SchemaRepository, execRepo *fakeExecRepo, exec runner.Executor) *ExecutionService {
+	runs := &fakeRunRepo{}
 	return NewExecutionService(ExecutionServiceDeps{
 		SchemaRepo: schemaRepo,
 		ExecRepo:   execRepo,
-		RunRepo:    &fakeRunRepo{},
+		RunRepo:    runs,
 		Ownership:  ownedBy(testUser),
-		Executor:   exec,
+		Runner:     newTestRunner(exec, runs, execRepo),
 		NetPolicy:  netguard.Policy{AllowPrivate: true},
 		Limits:     DefaultLimits(),
 		Logger:     slog.Default(),
@@ -436,7 +467,7 @@ type svcOpts struct {
 	ownership OwnershipLookup
 	variables VariablesLookup
 	runs      *fakeRunRepo
-	exec      TestExecutor
+	exec      runner.Executor
 	policy    netguard.Policy
 	targets   TargetVerifier
 	limits    *Limits
@@ -466,7 +497,7 @@ func buildExecSvc(o svcOpts) *ExecutionService {
 	}
 	return NewExecutionService(ExecutionServiceDeps{
 		SchemaRepo: o.schema, ExecRepo: o.execRepo, RunRepo: o.runs, Ownership: o.ownership, Variables: o.variables,
-		Executor: o.exec, NetPolicy: o.policy, Targets: o.targets, Limits: limits, Logger: slog.Default(),
+		Runner: newTestRunner(o.exec, o.runs, o.execRepo), NetPolicy: o.policy, Targets: o.targets, Limits: limits, Logger: slog.Default(),
 	})
 }
 
@@ -483,10 +514,10 @@ func TestExecutionService_RecordsRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(runs.created) != 1 || len(runs.finished) != 1 {
-		t.Fatalf("created=%d finished=%d runs, want 1 each", len(runs.created), len(runs.finished))
+	if len(runs.created) != 1 || len(runs.finishedRuns()) != 1 {
+		t.Fatalf("created=%d finished=%d runs, want 1 each", len(runs.created), len(runs.finishedRuns()))
 	}
-	fin := runs.finished[0]
+	fin := runs.finishedRuns()[0]
 	if fin.Status != models.RunStatusCompleted || fin.Total != 3 || fin.Passed != 3 || fin.FinishedAt == nil {
 		t.Fatalf("finished run = %+v", fin)
 	}
@@ -577,7 +608,7 @@ func TestExecutionService_BlockedAtDialTimeFailsRun(t *testing.T) {
 	if e := AsError(err); e == nil || e.Code != "target_not_allowed" {
 		t.Fatalf("err = %v, want target_not_allowed", err)
 	}
-	if len(runs.finished) != 1 || runs.finished[0].Status != models.RunStatusFailed {
+	if len(runs.finishedRuns()) != 1 || runs.finishedRuns()[0].Status != models.RunStatusFailed {
 		t.Fatalf("run must be finished as failed, got %+v", runs.finished)
 	}
 }
@@ -609,14 +640,14 @@ func TestExecutionService_ListExecutionsByRun(t *testing.T) {
 func TestExecutionService_ListRuns(t *testing.T) {
 	finished := time.Now()
 	runs := &fakeRunRepo{listResult: []models.Run{{ID: uuid.New(), Status: models.RunStatusCompleted, Total: 4, Passed: 3, Failed: 1, StartedAt: time.Now(), FinishedAt: &finished}}}
-	items, err := buildExecSvc(svcOpts{runs: runs}).ListRuns(context.Background(), testUser, uuid.New())
+	items, err := buildExecSvc(svcOpts{runs: runs}).ListRuns(context.Background(), testUser, uuid.New(), nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(items) != 1 || items[0].Total != 4 || items[0].FinishedAt == nil {
 		t.Fatalf("items = %+v", items)
 	}
-	if _, err := buildExecSvc(svcOpts{runs: runs, ownership: ownedBy(uuid.New())}).ListRuns(context.Background(), testUser, uuid.New()); kindOf(err) != KindNotFound {
+	if _, err := buildExecSvc(svcOpts{runs: runs, ownership: ownedBy(uuid.New())}).ListRuns(context.Background(), testUser, uuid.New(), nil, 0); kindOf(err) != KindNotFound {
 		t.Fatalf("other tenant: err = %v, want not found", err)
 	}
 }
@@ -657,8 +688,8 @@ func TestExecutionService_CountsSkippedCases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Skipped != 3 || res.Total != 0 || len(execRepo.executions) != 0 || runs.finished[0].Skipped != 3 {
-		t.Fatalf("result = %+v, run = %+v; skipped cases are counted, not recorded", res, runs.finished[0])
+	if res.Skipped != 3 || res.Total != 0 || len(execRepo.executions) != 0 || runs.finishedRuns()[0].Skipped != 3 {
+		t.Fatalf("result = %+v, run = %+v; skipped cases are counted, not recorded", res, runs.finishedRuns()[0])
 	}
 }
 
