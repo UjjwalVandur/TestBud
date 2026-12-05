@@ -12,7 +12,7 @@ import (
 
 // CoverageReporter is the interface the handler uses to fetch coverage reports.
 type CoverageReporter interface {
-	GetCoverageReport(ctx context.Context, schemaID uuid.UUID) (*service.CoverageReportResult, error)
+	GetCoverageReport(ctx context.Context, userID, schemaID uuid.UUID) (*service.CoverageReportResult, error)
 }
 
 // CoverageHandler handles API requests for coverage reports.
@@ -29,15 +29,22 @@ func NewCoverageHandler(svc CoverageReporter) *CoverageHandler {
 //
 //	GET /api/schemas/:id/coverage
 func (h *CoverageHandler) Get(c *gin.Context) {
-	schemaID, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "id must be a valid UUID"})
+	if h.service == nil {
+		respondError(c, errNotConfigured)
+		return
+	}
+	userID, ok := requireUser(c)
+	if !ok {
+		return
+	}
+	schemaID, ok := uuidParam(c, "id")
+	if !ok {
 		return
 	}
 
-	result, err := h.service.GetCoverageReport(c.Request.Context(), schemaID)
+	result, err := h.service.GetCoverageReport(c.Request.Context(), userID, schemaID)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 

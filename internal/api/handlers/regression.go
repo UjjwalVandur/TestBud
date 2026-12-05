@@ -2,19 +2,17 @@ package handlers
 
 import (
 	"context"
-	"errors"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
 	"github.com/UjjwalVandur/TestBud/internal/regression"
-	"github.com/UjjwalVandur/TestBud/internal/service"
 )
 
 // RegressionReporter is the interface the handler uses to fetch regression reports.
 type RegressionReporter interface {
-	GetRegressionReport(ctx context.Context, schemaID uuid.UUID) (*regression.RegressionReport, error)
+	GetRegressionReport(ctx context.Context, userID, schemaID uuid.UUID) (*regression.RegressionReport, error)
 }
 
 // RegressionHandler handles API requests for regression reports.
@@ -32,19 +30,22 @@ func NewRegressionHandler(svc RegressionReporter) *RegressionHandler {
 //
 //	GET /api/schemas/:id/regression
 func (h *RegressionHandler) Get(c *gin.Context) {
-	schemaID, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "id must be a valid UUID"})
+	if h.service == nil {
+		respondError(c, errNotConfigured)
+		return
+	}
+	userID, ok := requireUser(c)
+	if !ok {
+		return
+	}
+	schemaID, ok := uuidParam(c, "id")
+	if !ok {
 		return
 	}
 
-	result, err := h.service.GetRegressionReport(c.Request.Context(), schemaID)
+	result, err := h.service.GetRegressionReport(c.Request.Context(), userID, schemaID)
 	if err != nil {
-		if errors.Is(err, service.ErrSchemaNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "schema not found"})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 

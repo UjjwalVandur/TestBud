@@ -20,3 +20,8 @@ testbud-cli*
 
 # Scratch
 scratch.diff
+
+# Go binaries built at the repo root (go build ./cmd/...)
+/api
+/seed
+/cli

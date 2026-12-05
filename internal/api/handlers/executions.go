@@ -13,7 +13,8 @@ import (
 // ExecutionService is the interface the execution handler uses for all operations.
 type ExecutionService interface {
 	ExecuteSchemaTests(ctx context.Context, input service.ExecuteSchemaInput) (service.ExecutionRunResult, error)
-	ListExecutions(ctx context.Context, schemaID uuid.UUID) (*service.ExecutionListResult, error)
+	ListExecutions(ctx context.Context, userID, schemaID, runID uuid.UUID) (*service.ExecutionListResult, error)
+	ListRuns(ctx context.Context, userID, schemaID uuid.UUID) ([]service.RunItem, error)
 }
 
 // ExecutionHandler handles API requests for test execution.
@@ -26,6 +27,8 @@ func NewExecutionHandler(svc ExecutionService) *ExecutionHandler {
 	return &ExecutionHandler{service: svc}
 }
 
+const maxExecuteBodyBytes = 64 << 10
+
 // executeRequest is the JSON body expected by the Execute endpoint.
 type executeRequest struct {
 	TargetURL      string            `json:"target_url" binding:"required"`
@@ -37,26 +40,35 @@ type executeRequest struct {
 //
 //	POST /api/schemas/:id/executions
 func (h *ExecutionHandler) Execute(c *gin.Context) {
-	schemaID, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "id must be a valid UUID"})
+	if h.service == nil {
+		respondError(c, errNotConfigured)
+		return
+	}
+	userID, ok := requireUser(c)
+	if !ok {
+		return
+	}
+	schemaID, ok := uuidParam(c, "id")
+	if !ok {
 		return
 	}
 
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxExecuteBodyBytes)
 	var req executeRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		respondBadRequest(c, "request body must be JSON with a target_url")
 		return
 	}
 
 	result, err := h.service.ExecuteSchemaTests(c.Request.Context(), service.ExecuteSchemaInput{
+		UserID:         userID,
 		SchemaID:       schemaID,
 		TargetURL:      req.TargetURL,
 		AuthHeaders:    req.AuthHeaders,
 		AltAuthHeaders: req.AltAuthHeaders,
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 
@@ -68,21 +80,58 @@ func (h *ExecutionHandler) Execute(c *gin.Context) {
 //	GET /api/schemas/:id/executions
 func (h *ExecutionHandler) List(c *gin.Context) {
 	if h.service == nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "execution service is not configured"})
+		respondError(c, errNotConfigured)
+		return
+	}
+	userID, ok := requireUser(c)
+	if !ok {
+		return
+	}
+	schemaID, ok := uuidParam(c, "id")
+	if !ok {
 		return
 	}
 
-	schemaID, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "id must be a valid UUID"})
-		return
+	var runID uuid.UUID
+	if raw := c.Query("run_id"); raw != "" {
+		parsed, err := uuid.Parse(raw)
+		if err != nil {
+			respondBadRequest(c, "run_id must be a valid UUID")
+			return
+		}
+		runID = parsed
 	}
 
-	result, err := h.service.ListExecutions(c.Request.Context(), schemaID)
+	result, err := h.service.ListExecutions(c.Request.Context(), userID, schemaID, runID)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 
 	c.JSON(http.StatusOK, result)
+}
+
+// ListRuns returns the most recent runs for the specified schema.
+//
+//	GET /api/schemas/:id/runs
+func (h *ExecutionHandler) ListRuns(c *gin.Context) {
+	if h.service == nil {
+		respondError(c, errNotConfigured)
+		return
+	}
+	userID, ok := requireUser(c)
+	if !ok {
+		return
+	}
+	schemaID, ok := uuidParam(c, "id")
+	if !ok {
+		return
+	}
+
+	runs, err := h.service.ListRuns(c.Request.Context(), userID, schemaID)
+	if err != nil {
+		respondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, runs)
 }

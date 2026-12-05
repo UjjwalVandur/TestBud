@@ -20,7 +20,7 @@ type fakeRegressionService struct {
 	err    error
 }
 
-func (f *fakeRegressionService) GetRegressionReport(_ context.Context, _ uuid.UUID) (*regression.RegressionReport, error) {
+func (f *fakeRegressionService) GetRegressionReport(_ context.Context, _, _ uuid.UUID) (*regression.RegressionReport, error) {
 	return f.report, f.err
 }
 
@@ -42,7 +42,7 @@ func TestRegressionHandler_Get_ValidID(t *testing.T) {
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Params = gin.Params{{Key: "id", Value: schemaID.String()}}
-	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	c.Request = authed(httptest.NewRequest(http.MethodGet, "/", nil))
 
 	handler.Get(c)
 
@@ -69,7 +69,7 @@ func TestRegressionHandler_Get_InvalidUUID(t *testing.T) {
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Params = gin.Params{{Key: "id", Value: "not-a-uuid"}}
-	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	c.Request = authed(httptest.NewRequest(http.MethodGet, "/", nil))
 
 	handler.Get(c)
 
@@ -87,7 +87,7 @@ func TestRegressionHandler_Get_SchemaNotFound(t *testing.T) {
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Params = gin.Params{{Key: "id", Value: uuid.New().String()}}
-	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	c.Request = authed(httptest.NewRequest(http.MethodGet, "/", nil))
 
 	handler.Get(c)
 
@@ -105,7 +105,7 @@ func TestRegressionHandler_Get_InternalError(t *testing.T) {
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Params = gin.Params{{Key: "id", Value: uuid.New().String()}}
-	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	c.Request = authed(httptest.NewRequest(http.MethodGet, "/", nil))
 
 	handler.Get(c)
 

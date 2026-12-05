@@ -1,4 +1,9 @@
 import type {
+  ApiKeyItem,
+  CreatedApiKey,
+  Project,
+  RunItem,
+  TargetItem,
   SchemaListItem,
   SchemaDetailResult,
   UploadSchemaResult,
@@ -12,15 +17,28 @@ import type {
 const BASE_URL =
   process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8080";
 
+/**
+ * Returns the current Clerk session JWT. The dashboard authenticates only with
+ * Clerk sessions; API keys are for the CLI and are never stored in the browser.
+ * (Phase 3 replaces this global lookup with Clerk's useAuth().getToken().)
+ */
 async function getToken(): Promise<string> {
   if (typeof window === "undefined") return "";
   // @ts-expect-error window.Clerk is injected by Next.js ClerkProvider
-  if (window.Clerk?.session) {
-    // @ts-expect-error window.Clerk is injected by Next.js ClerkProvider
-    return await window.Clerk.session.getToken();
+  const token: string | null = (await window.Clerk?.session?.getToken()) ?? null;
+  return token ?? "";
+}
+
+/** Error thrown for non-2xx API responses. `code` is the backend's stable error code. */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number,
+    public readonly code: string
+  ) {
+    super(message);
+    this.name = "ApiError";
   }
-  // Fallback for CLI/local testing
-  return localStorage.getItem("testbud_api_key") ?? "";
 }
 
 async function request<T>(
@@ -33,20 +51,22 @@ async function request<T>(
   };
   
   if (token) {
-    if (token.startsWith("tb_")) {
-      headers["X-API-Key"] = token;
-    } else {
-      headers["Authorization"] = `Bearer ${token}`;
-    }
+    headers["Authorization"] = `Bearer ${token}`;
   }
 
   const res = await fetch(`${BASE_URL}${path}`, { ...opts, headers });
   if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    throw new Error(
-      (body as { error?: string }).error ?? `HTTP ${res.status}`
+    const body = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      code?: string;
+    };
+    throw new ApiError(
+      body.error ?? `HTTP ${res.status}`,
+      res.status,
+      body.code ?? "unknown_error"
     );
   }
+  if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;
 }
 
@@ -104,9 +124,71 @@ export async function triggerExecution(
 }
 
 export async function listExecutions(
-  schemaId: string
+  schemaId: string,
+  runId?: string
 ): Promise<ExecutionListResult> {
-  return request(`/api/schemas/${schemaId}/executions`);
+  const q = runId ? `?run_id=${encodeURIComponent(runId)}` : "";
+  return request(`/api/schemas/${schemaId}/executions${q}`);
+}
+
+export async function listRuns(schemaId: string): Promise<RunItem[]> {
+  return request(`/api/schemas/${schemaId}/runs`);
+}
+
+/* ── Projects ── */
+export async function listProjects(): Promise<Project[]> {
+  return request("/api/projects");
+}
+
+export async function createProject(name: string): Promise<Project> {
+  return request("/api/projects", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+}
+
+/* ── Target verification ── */
+export async function listTargets(projectId: string): Promise<TargetItem[]> {
+  return request(`/api/projects/${projectId}/targets`);
+}
+
+/** Registers a host (or URL) for verification; idempotent per project+host. */
+export async function addTarget(
+  projectId: string,
+  hostOrUrl: string
+): Promise<TargetItem> {
+  return request(`/api/projects/${projectId}/targets`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ host: hostOrUrl }),
+  });
+}
+
+export async function verifyTarget(
+  projectId: string,
+  targetId: string
+): Promise<TargetItem> {
+  return request(`/api/projects/${projectId}/targets/${targetId}/verify`, {
+    method: "POST",
+  });
+}
+
+/* ── API keys ── */
+export async function listApiKeys(): Promise<ApiKeyItem[]> {
+  return request("/api/keys");
+}
+
+export async function createApiKey(name: string): Promise<CreatedApiKey> {
+  return request("/api/keys", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+}
+
+export async function revokeApiKey(id: string): Promise<void> {
+  return request(`/api/keys/${id}`, { method: "DELETE" });
 }
 
 /* ── Coverage ── */

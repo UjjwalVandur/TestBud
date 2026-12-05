@@ -34,7 +34,7 @@ export default function DashboardPage() {
 
       {error && (
         <div className="mb-6 rounded-xl bg-[var(--accent-rose)]/10 border border-[var(--accent-rose)]/20 px-5 py-4 text-sm text-[var(--accent-rose)]">
-          {error} — Make sure your API key is configured in Settings.
+          {error}
         </div>
       )}
 
@@ -84,10 +84,11 @@ export default function DashboardPage() {
             <h3 className="text-base font-semibold">Quick Start</h3>
           </div>
           <p className="text-sm text-[var(--text-secondary)] mb-3">
-            1. Configure your API key in Settings<br/>
-            2. Upload an OpenAPI schema<br/>
-            3. Trigger test execution against your target API<br/>
-            4. View coverage analytics &amp; regression diffs
+            1. Upload an OpenAPI schema into a project<br/>
+            2. Verify you own the API host you want to test<br/>
+            3. Run the generated tests against it<br/>
+            4. View coverage analytics &amp; regression diffs<br/>
+            5. Create an API key in Settings to run TestBud from CI
           </p>
         </div>
       </div>

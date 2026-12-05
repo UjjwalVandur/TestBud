@@ -56,9 +56,9 @@ type fakeRepo struct {
 	predecessorSchema *models.Schema
 	predecessorErr    error
 
-	// findByUploadedResult is returned by FindByUploadedBy
-	findByUploadedResult []models.Schema
-	findByUploadedErr    error
+	// listResult is returned by ListSchemasForOwner
+	listResult []models.Schema
+	listErr    error
 
 	// findByIDDetailsResult is returned by FindByIDWithDetails
 	findByIDDetailsResult *models.Schema
@@ -98,8 +98,17 @@ func (f *fakeRepo) GetEndpointsWithTestCases(_ context.Context, _ uuid.UUID) ([]
 	return f.endpoints, nil
 }
 
-func (f *fakeRepo) FindByUploadedBy(_ context.Context, _ uuid.UUID, _ uuid.UUID) ([]models.Schema, error) {
-	return f.findByUploadedResult, f.findByUploadedErr
+func (f *fakeRepo) ListSchemasForOwner(_ context.Context, _ uuid.UUID, _ uuid.UUID) ([]models.Schema, error) {
+	return f.listResult, f.listErr
+}
+
+// CountEndpointsBySchema reports len(f.endpoints) for every requested schema.
+func (f *fakeRepo) CountEndpointsBySchema(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]int, error) {
+	out := map[uuid.UUID]int{}
+	for _, id := range ids {
+		out[id] = len(f.endpoints)
+	}
+	return out, nil
 }
 
 func (f *fakeRepo) FindByIDWithDetails(_ context.Context, _ uuid.UUID) (*models.Schema, error) {
@@ -189,7 +198,7 @@ func TestSchemaServiceUploadSchema(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			repo := &fakeRepo{err: tt.repoErr}
 			gen := &fakeGenerator{cases: []models.TestCase{{Category: models.CategoryPositive}}}
-			svc := NewSchemaService(tt.parser, repo, gen)
+			svc := NewSchemaService(tt.parser, repo, ownedBy(uploadedBy), gen, DefaultLimits())
 
 			got, err := svc.UploadSchema(context.Background(), tt.input)
 			if tt.wantErr {
@@ -239,7 +248,7 @@ func TestSchemaServiceUploadSchema_Dedup(t *testing.T) {
 			SchemaHash:     "existing-hash",
 			Endpoints:      []parser.Endpoint{{Method: "GET", Path: "/pets"}},
 		},
-	}, repo, &fakeGenerator{})
+	}, repo, ownedBy(uploadedBy), &fakeGenerator{}, DefaultLimits())
 
 	got, err := svc.UploadSchema(context.Background(), UploadSchemaInput{
 		ProjectID:  projectID,
@@ -301,7 +310,7 @@ func TestSchemaServiceUploadSchema_EndpointDedupCopy(t *testing.T) {
 		},
 	}
 
-	svc := NewSchemaService(mockParser, repo, &fakeGenerator{})
+	svc := NewSchemaService(mockParser, repo, ownedBy(uploadedBy), &fakeGenerator{}, DefaultLimits())
 
 	_, err := svc.UploadSchema(context.Background(), UploadSchemaInput{
 		ProjectID:  projectID,
@@ -392,7 +401,7 @@ func TestSchemaServiceUploadSchema_AuthChangeDedupRegeneratesSecurity(t *testing
 		},
 	}
 
-	svc := NewSchemaService(mockParser, repo, gen)
+	svc := NewSchemaService(mockParser, repo, ownedBy(uploadedBy), gen, DefaultLimits())
 
 	_, err := svc.UploadSchema(context.Background(), UploadSchemaInput{
 		ProjectID:  projectID,
@@ -438,7 +447,7 @@ func TestSchemaServiceListSchemas(t *testing.T) {
 	schemaID := uuid.New()
 
 	repo := &fakeRepo{
-		findByUploadedResult: []models.Schema{
+		listResult: []models.Schema{
 			{
 				ID:             schemaID,
 				ProjectID:      projectID,
@@ -450,10 +459,10 @@ func TestSchemaServiceListSchemas(t *testing.T) {
 		endpoints: []models.Endpoint{
 			{ID: uuid.New()},
 			{ID: uuid.New()},
-		}, // returns 2 endpoints for GetEndpointsWithTestCases
+		}, // reported as 2 endpoints by CountEndpointsBySchema
 	}
 
-	svc := NewSchemaService(fakeParser{}, repo, &fakeGenerator{})
+	svc := NewSchemaService(fakeParser{}, repo, ownedBy(userID), &fakeGenerator{}, DefaultLimits())
 	items, err := svc.ListSchemas(context.Background(), userID, projectID)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -473,6 +482,7 @@ func TestSchemaServiceListSchemas(t *testing.T) {
 
 func TestSchemaServiceGetSchemaDetail(t *testing.T) {
 	schemaID := uuid.New()
+	userID := uuid.New()
 
 	repo := &fakeRepo{
 		findByIDDetailsResult: &models.Schema{
@@ -497,8 +507,8 @@ func TestSchemaServiceGetSchemaDetail(t *testing.T) {
 		},
 	}
 
-	svc := NewSchemaService(fakeParser{}, repo, &fakeGenerator{})
-	detail, err := svc.GetSchemaDetail(context.Background(), schemaID)
+	svc := NewSchemaService(fakeParser{}, repo, ownedBy(userID), &fakeGenerator{}, DefaultLimits())
+	detail, err := svc.GetSchemaDetail(context.Background(), userID, schemaID)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -519,5 +529,90 @@ func TestSchemaServiceGetSchemaDetail(t *testing.T) {
 	}
 	if ep.TestCounts["negative"] != 1 {
 		t.Errorf("expected 1 negative test, got %d", ep.TestCounts["negative"])
+	}
+}
+
+// --- Tenant isolation & limits ---
+
+func validParsed() fakeParser {
+	return fakeParser{parsed: parser.ParsedSchema{
+		OpenAPIVersion: "3.0.3",
+		SchemaHash:     "hash",
+		Endpoints: []parser.Endpoint{{
+			Method: "GET", Path: "/pets", EndpointHash: "h",
+			ParametersJSON: json.RawMessage(`[]`), RequestSchemaJSON: json.RawMessage(`{}`), ResponseSchemaJSON: json.RawMessage(`{}`),
+		}},
+	}}
+}
+
+func TestSchemaServiceUpload_RejectsProjectOwnedByAnotherUser(t *testing.T) {
+	attacker, victim := uuid.New(), uuid.New()
+	repo := &fakeRepo{}
+	svc := NewSchemaService(validParsed(), repo, ownedBy(victim), &fakeGenerator{}, DefaultLimits())
+
+	_, err := svc.UploadSchema(context.Background(), UploadSchemaInput{
+		ProjectID: uuid.New(), Version: "1", UploadedBy: attacker, RawBytes: []byte(`{}`),
+	})
+	if kindOf(err) != KindNotFound {
+		t.Fatalf("err = %v, want not-found for a project owned by another user", err)
+	}
+	if repo.schema != nil {
+		t.Fatal("schema must not be persisted into another user's project")
+	}
+}
+
+func TestSchemaServiceUpload_ParseErrorIsInvalid(t *testing.T) {
+	user := uuid.New()
+	svc := NewSchemaService(fakeParser{err: errors.New("bad yaml")}, &fakeRepo{}, ownedBy(user), &fakeGenerator{}, DefaultLimits())
+	_, err := svc.UploadSchema(context.Background(), UploadSchemaInput{
+		ProjectID: uuid.New(), Version: "1", UploadedBy: user, RawBytes: []byte(`x`),
+	})
+	if kindOf(err) != KindInvalid {
+		t.Fatalf("err = %v, want KindInvalid", err)
+	}
+}
+
+func TestSchemaServiceUpload_SchemaQuota(t *testing.T) {
+	user := uuid.New()
+	projects := ownedBy(user)
+	projects.schemaCount = int64(DefaultLimits().MaxSchemasPerProject)
+	svc := NewSchemaService(validParsed(), &fakeRepo{}, projects, &fakeGenerator{}, DefaultLimits())
+	_, err := svc.UploadSchema(context.Background(), UploadSchemaInput{
+		ProjectID: uuid.New(), Version: "1", UploadedBy: user, RawBytes: []byte(`{}`),
+	})
+	if kindOf(err) != KindQuota {
+		t.Fatalf("err = %v, want KindQuota", err)
+	}
+}
+
+func TestSchemaServiceUpload_EndpointLimit(t *testing.T) {
+	user := uuid.New()
+	limits := DefaultLimits()
+	limits.MaxEndpointsPerSchema = 0
+	svc := NewSchemaService(validParsed(), &fakeRepo{}, ownedBy(user), &fakeGenerator{}, limits)
+	_, err := svc.UploadSchema(context.Background(), UploadSchemaInput{
+		ProjectID: uuid.New(), Version: "1", UploadedBy: user, RawBytes: []byte(`{}`),
+	})
+	if kindOf(err) != KindInvalid {
+		t.Fatalf("err = %v, want KindInvalid", err)
+	}
+}
+
+func TestSchemaServiceReads_HideOtherTenantsData(t *testing.T) {
+	caller, owner := uuid.New(), uuid.New()
+	repo := &fakeRepo{
+		findByIDDetailsResult: &models.Schema{ID: uuid.New()},
+		testCases:             []models.TestCase{{ID: uuid.New()}},
+	}
+	svc := NewSchemaService(fakeParser{}, repo, ownedBy(owner), &fakeGenerator{}, DefaultLimits())
+
+	if _, err := svc.GetSchemaDetail(context.Background(), caller, uuid.New()); !errors.Is(err, ErrSchemaNotFound) {
+		t.Fatalf("GetSchemaDetail err = %v, want ErrSchemaNotFound", err)
+	}
+	if _, err := svc.GetTestCasesByEndpoint(context.Background(), caller, uuid.New()); kindOf(err) != KindNotFound {
+		t.Fatalf("GetTestCasesByEndpoint err = %v, want not found", err)
+	}
+	if _, err := svc.ListSchemas(context.Background(), caller, uuid.New()); kindOf(err) != KindNotFound {
+		t.Fatalf("ListSchemas(project filter) err = %v, want not found", err)
 	}
 }

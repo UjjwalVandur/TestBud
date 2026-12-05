@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/UjjwalVandur/TestBud/internal/apikey"
 	"github.com/UjjwalVandur/TestBud/internal/config"
 	"github.com/UjjwalVandur/TestBud/internal/database"
 	"github.com/UjjwalVandur/TestBud/internal/models"
@@ -21,6 +22,9 @@ const (
 	demoEmail  = "demo@testbud.local"
 	demoAPIKey = "testbud-demo-key-2026"
 )
+
+// demoProjectID matches the project UUID used throughout README.md and DEMO.md.
+var demoProjectID = uuid.MustParse("00000000-0000-0000-0000-000000000001")
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -43,26 +47,31 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Check if the demo user already exists.
-	var count int64
-	db.Model(&models.User{}).Where("email = ?", demoEmail).Count(&count)
-	if count > 0 {
-		logger.Info("demo user already exists, skipping seed")
-		os.Exit(0)
-	}
+	demoUserID := uuid.MustParse("00000000-0000-0000-0000-000000000001")
 
-	user := models.User{
-		ID:        uuid.MustParse("00000000-0000-0000-0000-000000000001"),
-		Email:     demoEmail,
-		ClerkID:   "demo_clerk_id",
-		CreatedAt: time.Now().UTC(),
-		APIKey:    demoAPIKey,
-	}
-
-	if err := db.Create(&user).Error; err != nil {
-		logger.Error("create demo user", "error", err)
+	// Each step is idempotent: re-running the seed only fills in what is missing.
+	user := models.User{ID: demoUserID, Email: demoEmail, ClerkID: "demo_clerk_id", CreatedAt: time.Now().UTC()}
+	if err := db.Where(models.User{ID: demoUserID}).FirstOrCreate(&user).Error; err != nil {
+		logger.Error("seed demo user", "error", err)
 		os.Exit(1)
 	}
 
-	fmt.Printf("✓ Demo user created: email=%s api_key=%s\n", demoEmail, demoAPIKey)
+	project := models.Project{ID: demoProjectID, OwnerID: demoUserID, Name: "Demo Petstore"}
+	if err := db.Where(models.Project{ID: demoProjectID}).FirstOrCreate(&project).Error; err != nil {
+		logger.Error("seed demo project", "error", err)
+		os.Exit(1)
+	}
+
+	key := models.APIKey{
+		UserID:  demoUserID,
+		Name:    "Demo key",
+		Prefix:  demoAPIKey[:apikey.DisplayPrefixLen],
+		KeyHash: apikey.Hash(demoAPIKey),
+	}
+	if err := db.Where(models.APIKey{KeyHash: key.KeyHash}).FirstOrCreate(&key).Error; err != nil {
+		logger.Error("seed demo api key", "error", err)
+		os.Exit(1)
+	}
+
+	fmt.Printf("✓ Demo data ready: email=%s api_key=%s project_id=%s\n", demoEmail, demoAPIKey, demoProjectID)
 }
