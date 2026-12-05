@@ -16,12 +16,12 @@ import (
 
 // CoverageReportResult is the JSON-friendly response returned by the coverage endpoint.
 type CoverageReportResult struct {
-	SchemaID      uuid.UUID                    `json:"schema_id"`
-	EndpointPct   float64                      `json:"endpoint_pct"`
+	SchemaID      uuid.UUID                         `json:"schema_id"`
+	EndpointPct   float64                           `json:"endpoint_pct"`
 	Categories    map[string]coverage.CategoryStats `json:"categories"`
-	ResponseCodes map[int]int                  `json:"response_codes"`
-	Fields        coverage.FieldStats          `json:"fields"`
-	GeneratedAt   time.Time                    `json:"generated_at"`
+	ResponseCodes map[int]int                       `json:"response_codes"`
+	Fields        coverage.FieldStats               `json:"fields"`
+	GeneratedAt   time.Time                         `json:"generated_at"`
 }
 
 // CoverageService orchestrates coverage computation, persistence, and retrieval.
@@ -116,4 +116,3 @@ func (s *CoverageService) getCoverageResult(ctx context.Context, schemaID uuid.U
 		GeneratedAt:   time.Now().UTC(),
 	}, nil
 }
-

@@ -7,6 +7,22 @@ and this project adheres to semantic versioning once releases begin.
 
 ## [Unreleased]
 
+### Phase 0: Foundation & cleanup (2026-12-05)
+#### Added
+- `.github/workflows/ci.yml`: CI for TestBud itself (go mod tidy check, build, vet, golangci-lint, `go test -race`, frontend lint/tsc/build, Docker image builds).
+- `.golangci.yml` (golangci-lint v2 config: standard linters + bodyclose, misspell, unconvert; gofmt/goimports).
+- Typed config validation (`config.Validate`): APP_ENV allow-list, port range, origin format; production requires `CLERK_SECRET_KEY` and https-only `CORS_ORIGINS`. All errors reported at once, boot fails fast.
+#### Changed
+- `.env` parsing no longer mutates the process environment; real env vars take precedence over the file.
+- Demo seed runs only when `APP_ENV=development` (Docker entrypoint) and `cmd/seed` refuses to run in production.
+- `render.yaml`: removed `http://localhost:3000` from production CORS origins.
+- Moved agent/progress docs from `.agents/skills/` to `docs/`; customer CI template moved to `examples/github-actions-testbud.yml`.
+- Whole codebase formatted with gofmt/goimports; README corrected (Next.js 16, retention behaviour, auth headers, config table).
+#### Removed
+- AI test generation (`internal/aigenerator`, `generator.CompositeGenerator`, Bedrock config, `ai_enhanced` category). It was non-functional (unsigned requests) and is out of budget; `service.TestCaseGenerator` remains the extension point.
+- Stray `replace_logrus.go` script from the module root.
+
+
 ### Added
 - **Authentication**: Integrated Clerk for authentication in both the frontend and backend.
   - Replaced APIKeyAuth middleware with a dual-auth middleware supporting Clerk `Bearer` tokens and CLI `X-API-Key` authentication.

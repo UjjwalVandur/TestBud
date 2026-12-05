@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	defaultTimeout       = 10 * time.Second
+	defaultTimeout        = 10 * time.Second
 	rateLimitRequestCount = 100
 	defaultOversizedBytes = 5 << 20 // 5 MB
 )

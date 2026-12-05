@@ -27,8 +27,8 @@ type FieldStats struct {
 // CoverageDetails contains the full breakdown of coverage metrics.
 type CoverageDetails struct {
 	Categories    map[string]CategoryStats `json:"categories"`
-	ResponseCodes map[int]int             `json:"response_codes"`
-	Fields        FieldStats              `json:"fields"`
+	ResponseCodes map[int]int              `json:"response_codes"`
+	Fields        FieldStats               `json:"fields"`
 }
 
 // ComputeCoverage calculates endpoint coverage %, category breakdown,
@@ -135,7 +135,7 @@ func extractDefinedFields(ep models.Endpoint) []string {
 		if err := json.Unmarshal(ep.ParametersJSON, &params); err == nil {
 			for _, ref := range params {
 				if ref != nil && ref.Value != nil {
-					loc := ref.Value.In   // "query", "path", "header", "cookie"
+					loc := ref.Value.In    // "query", "path", "header", "cookie"
 					name := ref.Value.Name // parameter name
 					if loc != "" && name != "" {
 						fields = append(fields, loc+":"+name)

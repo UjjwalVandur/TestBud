@@ -17,6 +17,6 @@ services:
       - key: AUTO_MIGRATE
         value: "true"
       - key: CORS_ORIGINS
-        value: "https://testbud.me,https://www.testbud.me,http://localhost:3000"
+        value: "https://testbud.me,https://www.testbud.me"
       - key: CLERK_SECRET_KEY
         sync: false

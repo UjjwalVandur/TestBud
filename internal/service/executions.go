@@ -114,7 +114,7 @@ func (s *ExecutionService) ExecuteSchemaTests(ctx context.Context, input Execute
 					AltAuthHeaders: input.AltAuthHeaders,
 				})
 				if err != nil {
-					s.logger.Error("execute test case failed", 
+					s.logger.Error("execute test case failed",
 						"error", err,
 						"test_case_id", tc.ID,
 					)
@@ -139,7 +139,7 @@ func (s *ExecutionService) ExecuteSchemaTests(ctx context.Context, input Execute
 		}
 
 		if err := s.execRepo.CreateExecution(ctx, &result); err != nil {
-			s.logger.Error("persist execution failed", 
+			s.logger.Error("persist execution failed",
 				"error", err,
 				"test_case_id", result.TestCaseID,
 			)
@@ -176,7 +176,7 @@ type ExecutionSummary struct {
 
 // ExecutionListResult is the full DTO returned by ListExecutions.
 type ExecutionListResult struct {
-	SchemaID   uuid.UUID       `json:"schema_id"`
+	SchemaID   uuid.UUID        `json:"schema_id"`
 	Summary    ExecutionSummary `json:"summary"`
 	Executions []ExecutionItem  `json:"executions"`
 }

@@ -22,13 +22,13 @@ type bruBlock struct {
 func parseBruFile(content string) ([]bruBlock, error) {
 	var blocks []bruBlock
 	lines := strings.Split(content, "\n")
-	
+
 	var currentBlock *bruBlock
 	var blockBody strings.Builder
-	
+
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		
+
 		if currentBlock == nil {
 			if trimmed == "" {
 				continue
@@ -53,7 +53,7 @@ func parseBruFile(content string) ([]bruBlock, error) {
 			} else {
 				// We are inside a block
 				blockBody.WriteString(line + "\n")
-				
+
 				// For non-body blocks, parse key-value pairs
 				if !strings.HasPrefix(currentBlock.Name, "body:") {
 					if kvMatch := kvRegex.FindStringSubmatch(trimmed); len(kvMatch) == 3 {
@@ -65,60 +65,60 @@ func parseBruFile(content string) ([]bruBlock, error) {
 			}
 		}
 	}
-	
+
 	return blocks, nil
 }
 
 // bruBlocksToEndpoint converts a parsed Bruno file into an Endpoint with inferred schemas.
 func bruBlocksToEndpoint(blocks []bruBlock) (Endpoint, error) {
 	var ep Endpoint
-	
+
 	var method string
 	var url string
 	var rawBody string
-	
+
 	// Query params and path params will be collected here to build the ParametersJSON
 	paramsMap := make(map[string]map[string]interface{})
-	
+
 	for _, b := range blocks {
 		switch b.Name {
 		case "get", "post", "put", "delete", "patch", "options", "head":
 			method = strings.ToUpper(b.Name)
 			url = b.Properties["url"]
-			
+
 			// Detect auth requirement at the request level
 			if auth, ok := b.Properties["auth"]; ok && auth != "none" {
 				ep.AuthRequired = true
 			}
-			
+
 		case "params:query":
 			for k, v := range b.Properties {
 				paramsMap[k] = map[string]interface{}{
-					"in": "query",
+					"in":    "query",
 					"value": v,
 				}
 			}
-			
+
 		case "params:path":
 			for k, v := range b.Properties {
 				paramsMap[k] = map[string]interface{}{
-					"in": "path",
+					"in":    "path",
 					"value": v,
 				}
 			}
-			
+
 		case "body:json":
 			rawBody = b.RawBody
-			
+
 		case "auth:bearer", "auth:basic":
 			ep.AuthRequired = true
 		}
 	}
-	
+
 	if method == "" || url == "" {
 		return Endpoint{}, fmt.Errorf("missing HTTP method or URL in .bru file")
 	}
-	
+
 	// Strip query parameters from URL path
 	pathOnly := url
 	if idx := strings.Index(url, "?"); idx != -1 {
@@ -129,23 +129,23 @@ func bruBlocksToEndpoint(blocks []bruBlock) (Endpoint, error) {
 	pathOnly = convertBrunoPathToOpenAPI(pathOnly)
 	ep.Path = pathOnly
 	ep.Method = method
-	
+
 	// 1. Synthesize ParametersJSON
 	ep.ParametersJSON = synthesizeParameters(paramsMap)
-	
+
 	// 2. Synthesize RequestSchemaJSON
 	ep.RequestSchemaJSON = synthesizeRequestBody(rawBody)
-	
+
 	// 3. Response Schema (empty for Bruno as it doesn't define responses upfront)
 	ep.ResponseSchemaJSON = []byte(`{}`)
-	
+
 	// 4. Hash
 	hash, err := endpointHash(ep.Method, ep.Path, ep.ParametersJSON, ep.RequestSchemaJSON)
 	if err != nil {
 		return Endpoint{}, err
 	}
 	ep.EndpointHash = hash
-	
+
 	return ep, nil
 }
 
@@ -159,7 +159,7 @@ func convertBrunoPathToOpenAPI(u string) string {
 			u = "/"
 		}
 	}
-	
+
 	// Convert :id to {id}
 	parts := strings.Split(u, "/")
 	for i, p := range parts {
@@ -175,21 +175,21 @@ func synthesizeParameters(params map[string]map[string]interface{}) []byte {
 	if len(params) == 0 {
 		return []byte(`[]`)
 	}
-	
+
 	var out []map[string]interface{}
 	for name, info := range params {
 		in := info["in"].(string)
 		valStr := info["value"].(string)
-		
+
 		paramDef := map[string]interface{}{
-			"name": name,
-			"in":   in,
+			"name":     name,
+			"in":       in,
 			"required": in == "path", // path params are always required
-			"schema": inferSchemaFromValue(valStr),
+			"schema":   inferSchemaFromValue(valStr),
 		}
 		out = append(out, paramDef)
 	}
-	
+
 	b, _ := json.Marshal(out)
 	return b
 }
@@ -199,21 +199,21 @@ func synthesizeRequestBody(rawBody string) []byte {
 	if rawBody == "" {
 		return []byte(`{}`)
 	}
-	
+
 	var parsed interface{}
 	if err := json.Unmarshal([]byte(rawBody), &parsed); err != nil {
 		return []byte(`{}`)
 	}
-	
+
 	schema := inferSchemaFromInterface(parsed)
-	
+
 	// Wrap in OpenAPI 3 content structure
 	content := map[string]interface{}{
 		"application/json": map[string]interface{}{
 			"schema": schema,
 		},
 	}
-	
+
 	b, _ := json.Marshal(content)
 	return b
 }

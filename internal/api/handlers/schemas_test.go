@@ -213,7 +213,6 @@ func multipartBody(t *testing.T, fields map[string]string, fileName, fileBody st
 	return body, writer.FormDataContentType()
 }
 
-
 func TestSchemaHandlerList(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

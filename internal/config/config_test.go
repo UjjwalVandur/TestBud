@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -30,7 +31,7 @@ func TestLoad_Defaults(t *testing.T) {
 
 func TestLoad_EnvOverride(t *testing.T) {
 	dir := t.TempDir()
-	writeEnv(t, dir, "DATABASE_URL=postgres://test:test@localhost/test\nPORT=9090\nAPP_ENV=production\nAUTO_MIGRATE=false")
+	writeEnv(t, dir, "DATABASE_URL=postgres://test:test@localhost/test\nPORT=9090\nAPP_ENV=production\nAUTO_MIGRATE=false\nCLERK_SECRET_KEY=sk_test_x\nCORS_ORIGINS=https://testbud.me")
 
 	cfg, err := Load(dir)
 	if err != nil {
@@ -83,6 +84,87 @@ func TestLoad_NoConfigFile_WithEnvVar(t *testing.T) {
 	}
 	if cfg.DatabaseURL != "postgres://env:env@localhost/envdb" {
 		t.Fatalf("DatabaseURL = %q, want postgres://env:env@localhost/envdb", cfg.DatabaseURL)
+	}
+}
+
+func TestLoad_ProcessEnvBeatsFile(t *testing.T) {
+	dir := t.TempDir()
+	writeEnv(t, dir, "DATABASE_URL=postgres://file/db\nPORT=7000")
+	t.Setenv("PORT", "9191")
+
+	cfg, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.Port != "9191" {
+		t.Fatalf("Port = %q, want process env value 9191", cfg.Port)
+	}
+	if cfg.DatabaseURL != "postgres://file/db" {
+		t.Fatalf("DatabaseURL = %q, want value from .env file", cfg.DatabaseURL)
+	}
+}
+
+func TestLoad_DoesNotMutateProcessEnv(t *testing.T) {
+	dir := t.TempDir()
+	writeEnv(t, dir, "DATABASE_URL=postgres://file/db\nTESTBUD_CONFIG_PROBE=leaked")
+
+	if _, err := Load(dir); err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if _, ok := os.LookupEnv("TESTBUD_CONFIG_PROBE"); ok {
+		t.Fatal(".env values must not be written into the process environment")
+	}
+}
+
+func TestValidate(t *testing.T) {
+	valid := func() Config {
+		return Config{
+			AppEnv:         EnvProduction,
+			Port:           "8080",
+			DatabaseURL:    "postgres://x/y",
+			CORSOrigins:    []string{"https://testbud.me"},
+			ClerkSecretKey: "sk_live_x",
+		}
+	}
+
+	tests := []struct {
+		name    string
+		mutate  func(*Config)
+		wantErr string
+	}{
+		{name: "valid production", mutate: func(*Config) {}},
+		{name: "valid development without clerk", mutate: func(c *Config) {
+			c.AppEnv = EnvDevelopment
+			c.ClerkSecretKey = ""
+			c.CORSOrigins = []string{"http://localhost:3000"}
+		}},
+		{name: "unknown app env", mutate: func(c *Config) { c.AppEnv = "prod" }, wantErr: "APP_ENV"},
+		{name: "bad port", mutate: func(c *Config) { c.Port = "abc" }, wantErr: "PORT"},
+		{name: "port out of range", mutate: func(c *Config) { c.Port = "70000" }, wantErr: "PORT"},
+		{name: "missing database url", mutate: func(c *Config) { c.DatabaseURL = "" }, wantErr: "DATABASE_URL"},
+		{name: "production requires clerk", mutate: func(c *Config) { c.ClerkSecretKey = "" }, wantErr: "CLERK_SECRET_KEY"},
+		{name: "production requires https origins", mutate: func(c *Config) {
+			c.CORSOrigins = []string{"https://testbud.me", "http://localhost:3000"}
+		}, wantErr: "must use https"},
+		{name: "production requires cors origins", mutate: func(c *Config) { c.CORSOrigins = nil }, wantErr: "CORS_ORIGINS is required"},
+		{name: "malformed origin", mutate: func(c *Config) { c.CORSOrigins = []string{"testbud.me"} }, wantErr: "not a valid origin"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := valid()
+			tt.mutate(&cfg)
+			err := cfg.Validate()
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("Validate() unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("Validate() error = %v, want it to mention %q", err, tt.wantErr)
+			}
+		})
 	}
 }
 

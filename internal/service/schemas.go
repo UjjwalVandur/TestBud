@@ -215,12 +215,12 @@ func (s *SchemaService) ListSchemas(ctx context.Context, userID uuid.UUID, proje
 
 // EndpointDetail is a DTO for a single endpoint in the schema detail view.
 type EndpointDetail struct {
-	EndpointID   uuid.UUID         `json:"endpoint_id"`
-	Method       string            `json:"method"`
-	Path         string            `json:"path"`
-	AuthRequired bool              `json:"auth_required"`
-	TestCounts   map[string]int    `json:"test_counts"`
-	TotalTests   int               `json:"total_tests"`
+	EndpointID   uuid.UUID      `json:"endpoint_id"`
+	Method       string         `json:"method"`
+	Path         string         `json:"path"`
+	AuthRequired bool           `json:"auth_required"`
+	TestCounts   map[string]int `json:"test_counts"`
+	TotalTests   int            `json:"total_tests"`
 }
 
 type TestCaseDetail struct {
@@ -302,7 +302,6 @@ func (s *SchemaService) GetSchemaDetail(ctx context.Context, schemaID uuid.UUID)
 	}, nil
 }
 
-
 func toModelEndpoints(endpoints []parser.Endpoint) ([]models.Endpoint, error) {
 	modelEndpoints := make([]models.Endpoint, 0, len(endpoints))
 	for _, endpoint := range endpoints {
@@ -354,5 +353,3 @@ func isAuthOnlyChange(old, new models.Endpoint) bool {
 		util.JSONBytesEqual(old.RequestSchemaJSON, new.RequestSchemaJSON) &&
 		util.JSONBytesEqual(old.ResponseSchemaJSON, new.ResponseSchemaJSON)
 }
-
-

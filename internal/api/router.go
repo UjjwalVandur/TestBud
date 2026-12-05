@@ -58,7 +58,7 @@ func requestLogger(logger *slog.Logger) gin.HandlerFunc {
 
 	return func(c *gin.Context) {
 		c.Next()
-		logger.Info("request completed", 
+		logger.Info("request completed",
 			"method", c.Request.Method,
 			"path", c.Request.URL.Path,
 			"status", c.Writer.Status(),

@@ -4,7 +4,7 @@ Automated API Test Case Generator & Execution Platform.
 
 TestBud is a portfolio-grade, production-style platform built entirely on free-tier infrastructure. It parses OpenAPI 3.x / Swagger 2.x schemas, automatically generates positive, negative, boundary, and security test cases, and executes them concurrently against a target live API.
 
-The repository is at **v1.0.0** — all 8 weeks of the roadmap are complete.
+> **Status:** pre-production. The original 8-week build is complete; the project is now being hardened for a public launch in phases (security & multi-tenancy, deterministic generator overhaul, frontend rebuild, async execution, observability). See [`docs/PROGRESS.md`](docs/PROGRESS.md) and [`docs/CHANGELOG.md`](docs/CHANGELOG.md).
 
 ---
 
@@ -14,19 +14,19 @@ The repository is at **v1.0.0** — all 8 weeks of the roadmap are complete.
 2. **Test Generator**: A rule-based, deterministic engine generating positive, negative, boundary, and security test cases per endpoint.
 3. **Concurrent Execution Engine**: A worker pool capped at **10 concurrent workers** (Render RAM memory safety ceiling) that pulls test cases and runs them via HTTP client (10s timeout) with full `context.Context` cancellation.
 4. **Deduplication Engine**: Endpoint-level hash matching (`endpoint_hash`). Test cases are regenerated only for new or modified endpoints, minimizing free-tier compute usage.
-5. **Execution Retention Policy**: Daily cron job running at 2:00 AM using `robfig/cron/v3` to clean up execution logs older than 90 days, ensuring Neon's 512MB storage cap is never exceeded.
+5. **Execution Retention Policy**: An in-process background job runs every 24 hours (first run 24 hours after boot) and deletes execution records older than 90 days, keeping usage under Neon's 512MB free-tier cap.
 6. **Coverage Analyzer**: Computes endpoint coverage %, category coverage breakdown, response code distribution, and field coverage for each schema version.
 7. **Regression Detector**: Diffs parsed internal representations between schema versions; flags added, removed, and modified endpoints (parameters, request/response schemas, auth changes). When only `AuthRequired` changes, non-security test cases are preserved and only security cases are regenerated.
 8. **Dashboard APIs**: REST endpoints for schema listing, detail views with test case breakdowns, and execution history with summary statistics.
-9. **Frontend Dashboard**: Next.js 14 + Tailwind CSS single-page application with schema management, execution control, coverage analytics, and regression diff visualization.
+9. **Frontend Dashboard**: Next.js 16 + Tailwind CSS 4 + Clerk application with schema management, execution control, coverage analytics, and regression diff visualization.
 10. **CI/CD CLI**: Standalone Go binary (`cmd/cli`) that automates upload → execute → report in a single command, with configurable pass rate thresholds and structured exit codes for pipeline gating.
-11. **AI Test Generator**: Optional LLM-powered test generation module (`internal/aigenerator`) using Gemma 4 via AWS Bedrock. Uses a `CompositeGenerator` pattern to supplement rule-based tests with AI-generated business logic edge cases, featuring automated rate-limiting and graceful degradation.
 
 ---
 
 ## Requirements
 
-- Go 1.22 or newer
+- Go 1.25 or newer (see `go.mod`)
+- Node.js 20+ (frontend)
 - PostgreSQL database (e.g. Neon free-tier, 1 branch)
 
 ---
@@ -44,6 +44,17 @@ AUTO_MIGRATE=true
 
 > [!IMPORTANT]
 > Always use Neon's pooled Postgres URL with `sslmode=require`. On startup, GORM auto-migrates all tables: `users`, `schemas`, `endpoints`, `test_cases`, `executions`, and `coverage_reports`.
+
+| Variable | Required | Description |
+|---|---|---|
+| `APP_ENV` | No (default `development`) | `development`, `test` or `production`. |
+| `PORT` | No (default `8080`) | HTTP port. |
+| `DATABASE_URL` | Yes | Postgres connection string. |
+| `AUTO_MIGRATE` | No (default `true`) | Run GORM auto-migration on startup. |
+| `CORS_ORIGINS` | Production | Comma-separated allowed origins. Must be `https://` in production. |
+| `CLERK_SECRET_KEY` | Production | Enables Clerk JWT auth for the dashboard. |
+
+Configuration is validated at startup and the server refuses to boot with an invalid config. Real environment variables take precedence over `.env`. In production the demo user is **never** seeded (both the Docker entrypoint and `cmd/seed` enforce this).
 
 ---
 
@@ -64,7 +75,7 @@ This starts 4 services:
 | `frontend` | `http://localhost:3000` | Next.js dashboard |
 | `mock-target` | `http://localhost:8090` | Sample Petstore API |
 
-A demo user is automatically seeded on startup:
+A demo user is automatically seeded on startup (development only):
 - **API Key:** `testbud-demo-key-2026`
 
 For a full walkthrough of every feature, see [DEMO.md](DEMO.md).
@@ -76,6 +87,17 @@ docker compose down -v
 ```
 
 ---
+
+## Development
+
+CI (`.github/workflows/ci.yml`) runs on every PR: `go build`, `go vet`, `golangci-lint` (config in `.golangci.yml`), `go test -race`, frontend `lint` + `tsc` + `next build`, and Docker image builds. Run the same checks locally with:
+
+```bash
+go vet ./... && golangci-lint run ./... && go test -race ./... -count=1
+cd web && npm run lint && npx tsc --noEmit && npm run build
+```
+
+Branching: `main` ← `release` ← `feature/*`. Feature PRs target `release`; `release` is merged into `main` at the end of each phase.
 
 ## Running the Platform (Manual)
 
@@ -97,9 +119,9 @@ go run ./cmd/api
 
 ## API Endpoints
 
-All `/api/*` endpoints require authentication. Provide your API Key in either:
-- `X-API-Key: <your-key>` header
-- `Authorization: Bearer <your-key>` header
+All `/api/*` endpoints require authentication, using one of:
+- `X-API-Key: <your-key>` header (CLI / programmatic access)
+- `Authorization: Bearer <clerk-session-jwt>` header (web dashboard; requires `CLERK_SECRET_KEY` on the backend)
 
 ### 1. Health Check
 Checks server viability.
@@ -209,7 +231,7 @@ curl http://localhost:8080/api/schemas/00000000-0000-0000-0000-000000000001/exec
 
 ## Frontend Dashboard
 
-The frontend is a Next.js 14 application in the `web/` directory.
+The frontend is a Next.js 16 application in the `web/` directory.
 
 ### Running the Frontend
 
@@ -228,6 +250,8 @@ Configure your API key via the Settings modal in the top-right corner of the das
 | Variable | Default | Description |
 |---|---|---|
 | `NEXT_PUBLIC_API_URL` | `http://localhost:8080` | Backend API base URL |
+| `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | — | Clerk publishable key (required to build) |
+| `CLERK_SECRET_KEY` | — | Clerk secret key used by the Next.js middleware |
 
 ---
 
@@ -279,7 +303,7 @@ testbud-cli \
 
 ### GitHub Actions Example
 
-See [`.github/workflows/testbud.yml`](.github/workflows/testbud.yml) for a drop-in workflow template.
+See [`examples/github-actions-testbud.yml`](examples/github-actions-testbud.yml) for a drop-in workflow template to copy into *your* API repository's `.github/workflows/`.
 
 ---
 

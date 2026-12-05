@@ -54,7 +54,6 @@ func (f *fakeExecRepo) GetExecutionsBySchemaID(_ context.Context, _ uuid.UUID) (
 	return res, nil
 }
 
-
 // --- Fake Executor ---
 
 type fakeTestExecutor struct {
@@ -71,10 +70,10 @@ func (f *fakeTestExecutor) Execute(_ context.Context, input executor.ExecutionIn
 	// Track peak concurrency.
 	for {
 		old := f.maxConcurr.Load()
-		if int32(curr) <= old {
+		if curr <= old {
 			break
 		}
-		if f.maxConcurr.CompareAndSwap(old, int32(curr)) {
+		if f.maxConcurr.CompareAndSwap(old, curr) {
 			break
 		}
 	}
@@ -115,9 +114,9 @@ func TestExecutionService_RunsAllTestCases(t *testing.T) {
 	schemaRepo := &fakeExecSchemaRepo{
 		endpoints: []models.Endpoint{
 			{
-				ID:       epID,
-				Method:   "GET",
-				Path:     "/test",
+				ID:        epID,
+				Method:    "GET",
+				Path:      "/test",
 				TestCases: testCases,
 			},
 		},
