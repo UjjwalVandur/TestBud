@@ -91,16 +91,23 @@ export interface ExecutionRunResult {
   skipped: number;
 }
 
+export type RunStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
+
+export const isActiveRun = (status: RunStatus) => status === "queued" || status === "running";
+
 export interface RunItem {
   run_id: string;
   schema_id: string;
   target_url: string;
-  status: "running" | "completed" | "failed";
+  status: RunStatus;
+  /** Test cases the run will execute; `total` counts those executed so far. */
+  planned_total: number;
   total: number;
   passed: number;
   failed: number;
   skipped: number;
   error?: string;
+  queued_at: string;
   started_at: string;
   finished_at: string | null;
 }

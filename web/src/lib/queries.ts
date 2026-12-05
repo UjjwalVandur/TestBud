@@ -1,10 +1,11 @@
 "use client";
 
 import { useAuth } from "@clerk/nextjs";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { createApiClient, type ApiClient, type RunRequest } from "./api";
+import { isActiveRun } from "./types";
 
 /** Returns an API client authenticated with the current Clerk session. */
 export function useApi(): ApiClient {
@@ -22,6 +23,7 @@ export const keys = {
   schema: (id: string) => ["schema", id] as const,
   testCases: (endpointId: string) => ["testcases", endpointId] as const,
   runs: (schemaId: string) => ["schema", schemaId, "runs"] as const,
+  run: (runId: string) => ["run", runId] as const,
   executions: (schemaId: string, runId?: string) => ["schema", schemaId, "executions", runId ?? "all"] as const,
   coverage: (schemaId: string) => ["schema", schemaId, "coverage"] as const,
   regression: (schemaId: string) => ["schema", schemaId, "regression"] as const,
@@ -116,16 +118,51 @@ export function useTestCases(endpointId: string, enabled: boolean) {
 
 /* ── Runs ── */
 
+const RUNS_PAGE = 25;
+const POLL_MS = 1500;
+
+/** Run history, newest first, paged by queued_at. Refreshes while a run is active. */
 export function useRuns(schemaId: string) {
   const api = useApi();
-  return useQuery({ queryKey: keys.runs(schemaId), queryFn: () => api.listRuns(schemaId) });
+  return useInfiniteQuery({
+    queryKey: keys.runs(schemaId),
+    queryFn: ({ pageParam }) => api.listRuns(schemaId, { before: pageParam, limit: RUNS_PAGE }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (last) => (last.length === RUNS_PAGE ? last[last.length - 1].queued_at : undefined),
+    refetchInterval: (query) =>
+      query.state.data?.pages.some((p) => p.some((r) => isActiveRun(r.status))) ? POLL_MS : false,
+  });
 }
 
-export function useExecutions(schemaId: string, runId?: string) {
+/** One run; polls while it is queued or running. */
+export function useRun(runId: string) {
+  const api = useApi();
+  return useQuery({
+    queryKey: keys.run(runId),
+    queryFn: () => api.getRun(runId),
+    refetchInterval: (query) => (query.state.data && isActiveRun(query.state.data.status) ? POLL_MS : false),
+  });
+}
+
+/** Executions of a schema or of one run; keeps refreshing while `live`. */
+export function useExecutions(schemaId: string, runId?: string, live = false) {
   const api = useApi();
   return useQuery({
     queryKey: keys.executions(schemaId, runId),
     queryFn: () => api.listExecutions(schemaId, runId),
+    refetchInterval: live ? POLL_MS * 2 : false,
+  });
+}
+
+export function useCancelRun(schemaId: string) {
+  const api = useApi();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (runId: string) => api.cancelRun(runId),
+    onSettled: (_data, _err, runId) => {
+      qc.invalidateQueries({ queryKey: keys.run(runId) });
+      qc.invalidateQueries({ queryKey: keys.runs(schemaId) });
+    },
   });
 }
 

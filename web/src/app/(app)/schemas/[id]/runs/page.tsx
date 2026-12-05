@@ -7,9 +7,12 @@ import { useParams, useRouter } from "next/navigation";
 import { PassBar, RunStatusBadge } from "@/components/app/badges";
 import { ErrorState, TableSkeleton } from "@/components/app/states";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { Button } from "@/components/ui/button";
+import { Progress } from "@/components/ui/progress";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatDateTime, formatDuration, passRate, pct } from "@/lib/format";
 import { useRuns } from "@/lib/queries";
+import { isActiveRun } from "@/lib/types";
 
 export default function RunsPage() {
   const { id } = useParams<{ id: string }>();
@@ -18,7 +21,8 @@ export default function RunsPage() {
 
   if (runs.isPending) return <TableSkeleton />;
   if (runs.error) return <ErrorState error={runs.error} />;
-  if (runs.data.length === 0) {
+  const items = runs.data.pages.flat();
+  if (items.length === 0) {
     return (
       <Empty className="border">
         <EmptyHeader>
@@ -33,6 +37,7 @@ export default function RunsPage() {
   }
 
   return (
+    <div className="flex flex-col gap-3">
     <div className="rounded-lg border">
       <Table>
         <TableHeader>
@@ -48,7 +53,7 @@ export default function RunsPage() {
           </TableRow>
         </TableHeader>
         <TableBody>
-          {runs.data.map((r) => (
+          {items.map((r) => (
             <TableRow
               key={r.run_id}
               className="cursor-pointer"
@@ -59,13 +64,22 @@ export default function RunsPage() {
                   <RunStatusBadge status={r.status} />
                 </Link>
               </TableCell>
-              <TableCell className="text-muted-foreground">{formatDateTime(r.started_at)}</TableCell>
+              <TableCell className="text-muted-foreground">{formatDateTime(r.queued_at)}</TableCell>
               <TableCell className="max-w-56 truncate font-mono text-xs">{r.target_url}</TableCell>
               <TableCell>
-                <div className="flex items-center gap-2">
-                  <PassBar passed={r.passed} failed={r.failed} />
-                  <span className="w-10 text-right text-xs tabular-nums">{pct(passRate(r.passed, r.total))}</span>
-                </div>
+                {isActiveRun(r.status) ? (
+                  <div className="flex items-center gap-2">
+                    <Progress value={r.planned_total ? ((r.total + r.skipped) / r.planned_total) * 100 : 0} />
+                    <span className="w-10 text-right text-xs tabular-nums text-muted-foreground">
+                      {r.total + r.skipped}/{r.planned_total}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <PassBar passed={r.passed} failed={r.failed} />
+                    <span className="w-10 text-right text-xs tabular-nums">{pct(passRate(r.passed, r.total))}</span>
+                  </div>
+                )}
               </TableCell>
               <TableCell className="text-right tabular-nums text-success">{r.passed}</TableCell>
               <TableCell className="text-right tabular-nums text-destructive">{r.failed}</TableCell>
@@ -75,6 +89,12 @@ export default function RunsPage() {
           ))}
         </TableBody>
       </Table>
+    </div>
+      {runs.hasNextPage && (
+        <Button variant="outline" className="self-center" onClick={() => runs.fetchNextPage()} disabled={runs.isFetchingNextPage}>
+          {runs.isFetchingNextPage ? "Loading…" : "Load older runs"}
+        </Button>
+      )}
     </div>
   );
 }

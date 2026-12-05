@@ -3,7 +3,6 @@ import type {
   CoverageReportResult,
   CreatedApiKey,
   ExecutionListResult,
-  ExecutionRunResult,
   Project,
   RegressionReport,
   RunItem,
@@ -92,14 +91,23 @@ export function createApiClient(getToken: TokenGetter) {
     getTestCases: (endpointId: string) => request<TestCaseDetail[]>(`/api/endpoints/${endpointId}/testcases`),
 
     /* Runs */
-    listRuns: (schemaId: string) => request<RunItem[]>(`/api/schemas/${schemaId}/runs`),
+    listRuns: (schemaId: string, opts: { before?: string; limit?: number } = {}) => {
+      const q = new URLSearchParams();
+      if (opts.before) q.set("before", opts.before);
+      if (opts.limit) q.set("limit", String(opts.limit));
+      const qs = q.toString();
+      return request<RunItem[]>(`/api/schemas/${schemaId}/runs${qs ? `?${qs}` : ""}`);
+    },
+    getRun: (runId: string) => request<RunItem>(`/api/runs/${runId}`),
+    cancelRun: (runId: string) => request<RunItem>(`/api/runs/${runId}/cancel`, { method: "POST" }),
     listExecutions: (schemaId: string, runId?: string) =>
       request<ExecutionListResult>(
         `/api/schemas/${schemaId}/executions${runId ? `?run_id=${encodeURIComponent(runId)}` : ""}`
       ),
+    /** Queues a run and returns immediately; poll getRun for progress. */
     startRun: (schemaId: string, run: RunRequest) =>
-      request<ExecutionRunResult>(
-        `/api/schemas/${schemaId}/executions`,
+      request<RunItem>(
+        `/api/schemas/${schemaId}/runs`,
         json("POST", {
           target_url: run.targetUrl,
           auth_headers: run.authHeaders,

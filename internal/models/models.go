@@ -184,33 +184,46 @@ func (tc *TestCase) BeforeCreate(_ *gorm.DB) error {
 type RunStatus string
 
 const (
+	RunStatusQueued    RunStatus = "queued"
 	RunStatusRunning   RunStatus = "running"
 	RunStatusCompleted RunStatus = "completed"
 	RunStatusFailed    RunStatus = "failed"
+	RunStatusCancelled RunStatus = "cancelled"
 )
+
+// IsActive reports whether the run is still queued or executing.
+func (s RunStatus) IsActive() bool {
+	return s == RunStatusQueued || s == RunStatusRunning
+}
 
 // Run groups the executions produced by one execution request for a schema.
 type Run struct {
-	ID          uuid.UUID  `gorm:"type:uuid;primaryKey"`
-	SchemaID    uuid.UUID  `gorm:"type:uuid;not null"`
-	TriggeredBy uuid.UUID  `gorm:"type:uuid;not null"`
-	TargetURL   string     `gorm:"not null"`
-	Status      RunStatus  `gorm:"type:varchar(20);not null"`
-	Total       int        `gorm:"not null"`
-	Passed      int        `gorm:"not null"`
-	Failed      int        `gorm:"not null"`
-	Skipped     int        `gorm:"not null"`
-	Error       string     `gorm:"not null"`
-	StartedAt   time.Time  `gorm:"not null"`
-	FinishedAt  *time.Time `gorm:""`
+	ID          uuid.UUID `gorm:"type:uuid;primaryKey"`
+	SchemaID    uuid.UUID `gorm:"type:uuid;not null"`
+	TriggeredBy uuid.UUID `gorm:"type:uuid;not null"`
+	TargetURL   string    `gorm:"not null"`
+	Status      RunStatus `gorm:"type:varchar(20);not null"`
+	// PlannedTotal is the number of test cases the run will execute.
+	PlannedTotal int        `gorm:"not null"`
+	Total        int        `gorm:"not null"`
+	Passed       int        `gorm:"not null"`
+	Failed       int        `gorm:"not null"`
+	Skipped      int        `gorm:"not null"`
+	Error        string     `gorm:"not null"`
+	QueuedAt     time.Time  `gorm:"not null"`
+	StartedAt    time.Time  `gorm:"not null"` // execution start (= QueuedAt until picked up)
+	FinishedAt   *time.Time `gorm:""`
 }
 
 func (r *Run) BeforeCreate(_ *gorm.DB) error {
 	if r.ID == uuid.Nil {
 		r.ID = uuid.New()
 	}
+	if r.QueuedAt.IsZero() {
+		r.QueuedAt = time.Now().UTC()
+	}
 	if r.StartedAt.IsZero() {
-		r.StartedAt = time.Now().UTC()
+		r.StartedAt = r.QueuedAt
 	}
 	return nil
 }

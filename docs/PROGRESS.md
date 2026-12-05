@@ -36,5 +36,5 @@ Plan: phases 0–5 (foundation → security & tenancy → deterministic generato
 | Phase 1: Security, tenancy & data model (migrations, projects, runs, ownership checks, SSRF guard, target verification, hashed API keys, quotas, rate limits) | done | 2026-12-05 / feature/phase-1-security-tenancy |
 | Phase 2: Deterministic generation engine overhaul ($ref inlining, rule registry, spec-driven expectations, response schema validation, variables, golden tests) | done | 2026-12-05 / feature/phase-2-deterministic-generator |
 | Phase 3: Frontend rebuild (landing page, shadcn design system, app shell, run pages, E2E smoke tests) | done | 2026-12-05 / feature/phase-3-frontend-rebuild |
-| Phase 4: Async execution engine | todo | |
+| Phase 4: Async execution engine (background runner, progress, cancel, timeouts, shutdown handling, paging, async CLI) | done | 2026-12-06 / feature/phase-4-async-runs |
 | Phase 5: Observability & operations | todo | |

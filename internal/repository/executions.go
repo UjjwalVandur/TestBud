@@ -28,7 +28,8 @@ type ExecutionRepository interface {
 	// GetExecutionsBySchemaID loads all executions for test cases belonging to
 	// endpoints of the given schema. Preloads TestCase for category context.
 	// Used by the dashboard execution history view.
-	GetExecutionsBySchemaID(ctx context.Context, schemaID uuid.UUID) ([]models.Execution, error)
+	// At most limit executions are returned, newest first.
+	GetExecutionsBySchemaID(ctx context.Context, schemaID uuid.UUID, limit int) ([]models.Execution, error)
 
 	// GetExecutionsByRunID loads the executions of a single run, preloading TestCase.
 	GetExecutionsByRunID(ctx context.Context, runID uuid.UUID) ([]models.Execution, error)
@@ -80,7 +81,7 @@ func (r *GormExecutionRepository) GetExecutionsByTestCaseIDs(ctx context.Context
 // GetExecutionsBySchemaID loads all executions for test cases belonging to
 // endpoints of the given schema. Joins through test_cases → endpoints.
 // Results ordered by ran_at DESC, preloading TestCase for category/status context.
-func (r *GormExecutionRepository) GetExecutionsBySchemaID(ctx context.Context, schemaID uuid.UUID) ([]models.Execution, error) {
+func (r *GormExecutionRepository) GetExecutionsBySchemaID(ctx context.Context, schemaID uuid.UUID, limit int) ([]models.Execution, error) {
 	var executions []models.Execution
 	if err := r.db.WithContext(ctx).
 		Preload("TestCase").
@@ -88,6 +89,7 @@ func (r *GormExecutionRepository) GetExecutionsBySchemaID(ctx context.Context, s
 		Joins("JOIN endpoints ON endpoints.id = test_cases.endpoint_id").
 		Where("endpoints.schema_id = ?", schemaID).
 		Order("executions.ran_at DESC").
+		Limit(limit).
 		Find(&executions).Error; err != nil {
 		return nil, fmt.Errorf("get executions by schema id: %w", err)
 	}

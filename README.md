@@ -12,7 +12,7 @@ TestBud is a portfolio-grade, production-style platform built entirely on free-t
 
 1. **Schema Parser**: Validates and normalizes **OpenAPI/Swagger** schemas (via `kin-openapi`) and **Bruno API Client files** (`.bru` or `.zip` collections) with an intelligent schema inferencer. All `$ref`s (schemas, parameters, responses, examples) are inlined into each endpoint, so referenced components are fully visible to generation and validation. Recursive schemas are truncated safely.
 2. **Test Generator** (v2): A rule-based, **deterministic** engine (see [Test generation](#test-generation)). Every case comes from a named rule and carries a stable case key. Expectations are derived from the spec's documented responses.
-3. **Concurrent Execution Engine**: A worker pool capped at **10 concurrent workers** (Render RAM memory safety ceiling) that runs test cases via an SSRF-guarded HTTP client (10s timeout) with full `context.Context` cancellation. It checks status expectations and **validates response bodies against the documented schema**, and records why a case failed along with a short excerpt of the response.
+3. **Background Execution Engine**: Runs are queued and executed in the background (`internal/runner`), with a limit on concurrent runs (`MAX_CONCURRENT_RUNS`). Within a run, a worker pool of **10 concurrent workers** sends requests through an SSRF-guarded HTTP client (10s timeout). Runs report live progress, can be cancelled, and are capped by `RUN_TIMEOUT`. It checks status expectations and **validates response bodies against the documented schema**, and records why a case failed along with a short excerpt of the response.
 4. **Deduplication Engine**: Endpoint-level hash matching (`endpoint_hash`, covering parameters, request and responses). Test cases are regenerated only for new or modified endpoints, or when they came from an older generator version.
 5. **Execution Retention Policy**: An in-process background job runs shortly after boot and then every 24 hours. It deletes runs (and their executions) older than 90 days, keeping usage under Neon's 512MB free-tier cap.
 6. **Coverage Analyzer**: Computes endpoint coverage %, category coverage breakdown, response code distribution, and field coverage for each schema version.
@@ -78,6 +78,8 @@ AUTO_MIGRATE=true
 | `AUTO_MIGRATE` | No (default `true`) | Run GORM auto-migration on startup. |
 | `CORS_ORIGINS` | Production | Comma-separated allowed origins. Must be `https://` in production. |
 | `CLERK_SECRET_KEY` | Production | Enables Clerk JWT auth for the dashboard. |
+| `RUN_TIMEOUT` | No (default `15m`) | Maximum execution time of one run (`1m`–`2h`). |
+| `MAX_CONCURRENT_RUNS` | No (default `2`) | Runs executing at the same time; more are queued (`1`–`20`). |
 | `TARGET_POLICY` | No (default `strict` in production, `permissive` otherwise) | `strict`: public, verified targets only (required in production). `permissive`: any http(s) target, for local development. |
 
 Configuration is validated at startup and the server refuses to boot with an invalid config. Real environment variables take precedence over `.env`. In production the demo user is **never** seeded (both the Docker entrypoint and `cmd/seed` enforce this).
@@ -205,11 +207,11 @@ curl -X POST http://localhost:8080/api/schemas \
   -F "file=@openapi.json"
 ```
 
-### 3. Trigger Test Case Executions
-Concurrently runs all generated test cases for the specified schema against a live target base URL.
+### 3. Run the tests
+Runs are **asynchronous**: starting one returns `202 Accepted` immediately with a queued run, which then executes in the background.
 
 ```bash
-curl -X POST http://localhost:8080/api/schemas/00000000-0000-0000-0000-000000000001/executions \
+curl -X POST http://localhost:8080/api/schemas/$SCHEMA_ID/runs \
   -H "X-API-Key: your_user_api_key" \
   -H "Content-Type: application/json" \
   -d '{
@@ -223,7 +225,20 @@ curl -X POST http://localhost:8080/api/schemas/00000000-0000-0000-0000-000000000
   }'
 ```
 
-Each request creates a **run**. The response includes `run_id`, `status` (`completed` or `failed`) and `skipped` (cases that need configuration you didn't provide, e.g. `alt_auth_headers`). List a schema's runs with `GET /api/schemas/:id/runs`, and one run's results with `GET /api/schemas/:id/executions?run_id=<run_id>`.
+Then poll the run and fetch its results:
+
+```bash
+curl http://localhost:8080/api/runs/$RUN_ID -H "X-API-Key: $KEY"             # status + progress
+curl -X POST http://localhost:8080/api/runs/$RUN_ID/cancel -H "X-API-Key: $KEY"
+curl "http://localhost:8080/api/schemas/$SCHEMA_ID/executions?run_id=$RUN_ID" -H "X-API-Key: $KEY"
+curl "http://localhost:8080/api/schemas/$SCHEMA_ID/runs?limit=25&before=$QUEUED_AT" -H "X-API-Key: $KEY"  # history, newest first
+```
+
+- **Status** is `queued`, `running`, `completed`, `failed` or `cancelled`.
+- **Progress:** `planned_total` is the number of test cases the run will execute; `total`, `passed`, `failed` and `skipped` update as it goes. Skipped cases need configuration you didn't provide, e.g. `alt_auth_headers`.
+- **One active run per account.** A second one gets `409 run_in_progress`. Runs are capped at `RUN_TIMEOUT` (default 15 minutes).
+- **Credentials are never persisted.** `auth_headers` and `alt_auth_headers` exist only in memory for the duration of the run. A run interrupted by a restart or deploy is therefore marked `failed` ("interrupted by a server restart; start the run again") with its partial results kept; it can't be resumed.
+- **Legacy:** `POST /api/schemas/:id/executions` still exists. It starts a run and waits for it to finish (synchronous), so large suites can hit proxy timeouts. Prefer `/runs`.
 
 #### JSON Payload Attributes:
 - `target_url` (string, required): The root URL of the target API instance being tested. Under the strict target policy its host must be verified for the schema's project.
@@ -359,6 +374,7 @@ testbud-cli \
 | `--auth-headers` | No | JSON string of auth headers |
 | `--alt-auth-headers` | No | JSON string of alt auth headers |
 | `--fail-threshold` | No | Minimum pass rate % (default: 100) |
+| `--timeout` | No | Maximum time to wait for the run (default: `20m`). On timeout the run is cancelled and the CLI exits with code 2. |
 
 ### Exit Codes
 
