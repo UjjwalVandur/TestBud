@@ -7,6 +7,22 @@ and this project adheres to semantic versioning once releases begin.
 
 ## [Unreleased]
 
+### Phase 5: Observability and operations (2026-12-06)
+#### Added
+- Sentry, all optional (nothing is sent without a DSN):
+  - **Backend:** `internal/observability` adds error capture, request tracing and slog log forwarding through `sentrygin` and `sentryslog`. Configured with `SENTRY_DSN`, `SENTRY_ENVIRONMENT`, `SENTRY_RELEASE` (defaults to `RENDER_GIT_COMMIT`) and `SENTRY_TRACES_SAMPLE_RATE` (default 0.1 in production), all validated at startup. Credential headers, cookies and request bodies are scrubbed, and user info isn't collected. Routine access logs stay out of Sentry Logs.
+  - **Frontend:** `@sentry/nextjs` covers the client, server and edge runtimes, `global-error.tsx`, `onRequestError` and `console.warn`/`console.error` logs. Traces continue into the API. Source maps upload when `SENTRY_AUTH_TOKEN` is set. No Session Replay.
+- Request IDs: an `X-Request-ID` response header (incoming IDs are reused when log-safe), a `request_id` field on every log record made with the request context, a Sentry tag, and the ID in `500` response bodies.
+- Structured access logs now include `route`, `duration_ms` and `bytes`.
+- `GET /ready`, a readiness probe that pings the database (3 s timeout) and returns `503 {"status":"unavailable"}` on failure.
+- `api healthcheck` subcommand for container health checks in images without a shell.
+- Dependabot (Go, npm, Docker digests, GitHub Actions; weekly, targeting `release`). A gitleaks secret-scan CI job over the full history, with a narrow allowlist in `.gitleaks.toml`.
+- `docs/OPERATIONS.md`: topology, health checks, logging and tracing, Neon backup and restore, and a production checklist.
+#### Changed
+- **API image:** distroless `static-debian13:nonroot`, pinned by digest, with stripped `-trimpath` binaries and a `HEALTHCHECK`. The image no longer has a shell entrypoint and never runs the demo seed; docker-compose runs `seed` as a one-shot development service.
+- **Web image:** `node:24-alpine` pinned by digest, runs as `node`, adds a `HEALTHCHECK`, disables telemetry, and accepts an optional BuildKit secret for the Sentry token. CI also moves to Node 24 (Node 20 is end-of-life).
+- CORS allows `X-Request-ID`, `sentry-trace` and `baggage`, and exposes `X-Request-ID`.
+
 ### Phase 4: Asynchronous runs (2026-12-06)
 #### Added
 - `internal/runner`: a background run engine. It's a bounded in-memory queue with `MAX_CONCURRENT_RUNS` run slots, a worker pool per run, a timeout per run (`RUN_TIMEOUT`), cancellation, and progress written every second.

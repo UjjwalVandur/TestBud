@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+
 	"errors"
 	"log/slog"
 	"net/http"
@@ -9,6 +10,8 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+
+	"github.com/getsentry/sentry-go"
 
 	"github.com/UjjwalVandur/TestBud/internal/api"
 	"github.com/UjjwalVandur/TestBud/internal/api/middleware"
@@ -18,6 +21,7 @@ import (
 	"github.com/UjjwalVandur/TestBud/internal/executor"
 	"github.com/UjjwalVandur/TestBud/internal/generator"
 	"github.com/UjjwalVandur/TestBud/internal/netguard"
+	"github.com/UjjwalVandur/TestBud/internal/observability"
 	"github.com/UjjwalVandur/TestBud/internal/parser"
 	"github.com/UjjwalVandur/TestBud/internal/repository"
 	"github.com/UjjwalVandur/TestBud/internal/runner"
@@ -25,6 +29,11 @@ import (
 )
 
 func main() {
+	// Container health probe: distroless images have no shell, curl or wget.
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		os.Exit(healthcheck())
+	}
+
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
 
@@ -34,9 +43,33 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Error monitoring, tracing and log forwarding (optional: needs SENTRY_DSN).
+	obsCfg := observability.Config{
+		DSN:              cfg.SentryDSN,
+		Environment:      cfg.SentryEnvironment,
+		Release:          cfg.SentryRelease,
+		TracesSampleRate: cfg.SentryTracesSampleRate,
+	}
+	flushSentry, err := observability.Init(obsCfg)
+	if err != nil {
+		logger.Error("sentry init failed; continuing without Sentry", "error", err)
+	}
+	defer flushSentry(5 * time.Second)
+	logger = observability.NewLogger(obsCfg)
+	slog.SetDefault(logger)
+	logger.Info("sentry", "enabled", obsCfg.Enabled(), "environment", obsCfg.Environment, "traces_sample_rate", obsCfg.TracesSampleRate)
+
 	db, err := database.Connect(cfg)
 	if err != nil {
 		logger.Error("connect database", "error", err)
+		sentry.CaptureException(err)
+		flushSentry(5 * time.Second) // os.Exit skips deferred calls
+		os.Exit(1)
+	}
+
+	sqlDB, err := db.DB()
+	if err != nil {
+		logger.Error("database handle", "error", err)
 		os.Exit(1)
 	}
 
@@ -108,6 +141,7 @@ func main() {
 		UserLookup:        userRepo,
 		Clerk:             clerkVerifier,
 		CORSOrigins:       cfg.CORSOrigins,
+		Ready:             sqlDB.PingContext,
 	})
 
 	// 90-day retention: runs (and their executions, via cascade) plus legacy
@@ -157,6 +191,8 @@ func main() {
 		logger.Info("api server listening", "addr", server.Addr)
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("api server failed", "error", err)
+			sentry.CaptureException(err)
+			flushSentry(5 * time.Second)
 			os.Exit(1)
 		}
 	}()
@@ -184,4 +220,22 @@ func main() {
 type runStore struct {
 	*repository.GormRunRepository
 	*repository.GormExecutionRepository
+}
+
+// healthcheck probes the local liveness endpoint and returns an exit code.
+func healthcheck() int {
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get("http://127.0.0.1:" + port + "/health")
+	if err != nil {
+		return 1
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 1
+	}
+	return 0
 }
