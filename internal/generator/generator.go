@@ -723,7 +723,7 @@ func hasBoundaryConstraint(schema *openapi3.Schema, bName string) bool {
 	if schema == nil {
 		return false
 	}
-	
+
 	switch bName {
 	case "min_below", "min_exact":
 		if schema.Min != nil {

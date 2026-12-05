@@ -47,9 +47,9 @@ func (s stubLookup) GetOrCreateUserByClerkID(_ context.Context, _ string, _ stri
 
 func TestRouterHealthEndpoint(t *testing.T) {
 	r := NewRouter(RouterDependencies{
-		Logger:         slog.Default(),
+		Logger:        slog.Default(),
 		SchemaService: stubUploader{},
-		UserLookup:     stubLookup{userID: uuid.New()},
+		UserLookup:    stubLookup{userID: uuid.New()},
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)
@@ -63,9 +63,9 @@ func TestRouterHealthEndpoint(t *testing.T) {
 
 func TestRouterAPIRoutesRequireAuth(t *testing.T) {
 	r := NewRouter(RouterDependencies{
-		Logger:         slog.Default(),
+		Logger:        slog.Default(),
 		SchemaService: stubUploader{},
-		UserLookup:     stubLookup{userID: uuid.Nil}, // always returns Nil → invalid key
+		UserLookup:    stubLookup{userID: uuid.Nil}, // always returns Nil → invalid key
 	})
 
 	// POST to /api/schemas without API key should get 401.
@@ -81,9 +81,9 @@ func TestRouterAPIRoutesRequireAuth(t *testing.T) {
 func TestRouterRequestLoggerNilLogger(t *testing.T) {
 	// Verify the router doesn't panic with a nil logger.
 	r := NewRouter(RouterDependencies{
-		Logger:         nil,
+		Logger:        nil,
 		SchemaService: stubUploader{},
-		UserLookup:     stubLookup{userID: uuid.New()},
+		UserLookup:    stubLookup{userID: uuid.New()},
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)

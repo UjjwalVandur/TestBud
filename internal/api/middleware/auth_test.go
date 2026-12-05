@@ -88,7 +88,7 @@ func TestAuthMiddleware_BearerToken(t *testing.T) {
 
 	// The Bearer token tests in the old version used to just fall back to API Key if prefixed with Bearer
 	// Now, if it's "Bearer tb_something" we could test that, but currently our middleware expects Clerk JWTs for Bearer.
-	// Actually, the new middleware checks "X-API-Key" and then "Authorization" with "Bearer ". 
+	// Actually, the new middleware checks "X-API-Key" and then "Authorization" with "Bearer ".
 	// The new middleware ONLY treats Bearer as Clerk tokens!
 	// So passing "Bearer my-api-key" will fail as invalid JWT if we check it.
 	// We'll skip testing the Clerk JWT here since we don't have a valid mocked JWT, or we can just let it fail.

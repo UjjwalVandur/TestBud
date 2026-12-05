@@ -120,5 +120,3 @@ func indexByRoute(endpoints []models.Endpoint) map[string]models.Endpoint {
 func routeKey(method, path string) string {
 	return fmt.Sprintf("%s %s", method, path)
 }
-
-
