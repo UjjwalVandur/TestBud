@@ -7,6 +7,31 @@ and this project adheres to semantic versioning once releases begin.
 
 ## [Unreleased]
 
+### Phase 1: Security, tenancy & data model (2026-12-05)
+#### Added
+- Versioned SQL migrations (goose, embedded) replace GORM AutoMigrate. The baseline is idempotent and matches the GORM-generated schema, so existing databases upgrade in place.
+- `projects` (owned), `runs` (one running run per user), `api_keys` (SHA-256 hashed, revocable), `target_domains` (ownership proofs).
+- Endpoints: `/api/projects`, `/api/projects/:id/targets` (+ `/verify`), `/api/keys`, `/api/schemas/:id/runs`, and an `?run_id=` filter on executions.
+- `internal/netguard` (SSRF guard enforced at dial time), `internal/domainverify` (DNS TXT / well-known file), `internal/apikey`.
+- `TARGET_POLICY` (`strict` is required in production).
+- Per-user rate limiting and quotas.
+- Postgres integration tests, with a Postgres service in CI.
+- Dashboard: project picker on upload, API key management in Settings, target verification flow on the executions page.
+#### Changed
+- Every read and write is scoped to the owner of the resource's project; foreign resources return 404.
+- Error responses are `{"error","code"}`; internal errors never leak details.
+- The executor no longer follows redirects or uses environment proxies. Requests from cancelled runs are no longer recorded as failures.
+- Clerk: signing keys are cached and `azp` is checked; the Clerk user API is only called when a user is first provisioned.
+- The CLI gates on its own run (`run_id`) instead of the schema's entire execution history.
+- Retention deletes runs (cascading to executions) and runs once shortly after boot, then daily. Interrupted runs are marked failed at boot.
+- The dashboard no longer reads API keys from `localStorage`.
+- Go 1.26.
+#### Fixed
+- IDOR on schema, endpoint, execution, coverage and regression routes.
+- Cross-tenant data mixing through a shared `project_id`.
+- The Settings page displayed the session JWT as if it were an API key.
+
+
 ### Phase 0: Foundation & cleanup (2026-12-05)
 #### Added
 - `.github/workflows/ci.yml`: CI for TestBud itself (go mod tidy check, build, vet, golangci-lint, `go test -race`, frontend lint/tsc/build, Docker image builds).
