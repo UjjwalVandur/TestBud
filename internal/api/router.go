@@ -63,6 +63,7 @@ func NewRouter(deps RouterDependencies) *gin.Engine {
 	api.GET("/projects", projectHandler.List)
 	api.POST("/projects", projectHandler.Create)
 	api.GET("/projects/:id", projectHandler.Get)
+	api.PUT("/projects/:id/variables", projectHandler.SetVariables)
 	api.GET("/projects/:id/targets", projectHandler.ListTargets)
 	api.POST("/projects/:id/targets", projectHandler.AddTarget)
 	api.POST("/projects/:id/targets/:target_id/verify", projectHandler.VerifyTarget)

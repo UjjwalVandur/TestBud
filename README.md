@@ -10,16 +10,41 @@ TestBud is a portfolio-grade, production-style platform built entirely on free-t
 
 ## Architecture & Core Modules
 
-1. **Schema Parser**: Validates and normalizes **OpenAPI/Swagger** schemas (via `kin-openapi`) and **Bruno API Client files** (`.bru` or `.zip` collections) with an intelligent schema inferencer.
-2. **Test Generator**: A rule-based, deterministic engine generating positive, negative, boundary, and security test cases per endpoint.
-3. **Concurrent Execution Engine**: A worker pool capped at **10 concurrent workers** (Render RAM memory safety ceiling) that pulls test cases and runs them via HTTP client (10s timeout) with full `context.Context` cancellation.
-4. **Deduplication Engine**: Endpoint-level hash matching (`endpoint_hash`). Test cases are regenerated only for new or modified endpoints, minimizing free-tier compute usage.
-5. **Execution Retention Policy**: An in-process background job runs every 24 hours (first run 24 hours after boot) and deletes execution records older than 90 days, keeping usage under Neon's 512MB free-tier cap.
+1. **Schema Parser**: Validates and normalizes **OpenAPI/Swagger** schemas (via `kin-openapi`) and **Bruno API Client files** (`.bru` or `.zip` collections) with an intelligent schema inferencer. All `$ref`s (schemas, parameters, responses, examples) are inlined into each endpoint, so referenced components are fully visible to generation and validation. Recursive schemas are truncated safely.
+2. **Test Generator** (v2): A rule-based, **deterministic** engine (see [Test generation](#test-generation)). Every case comes from a named rule and carries a stable case key. Expectations are derived from the spec's documented responses.
+3. **Concurrent Execution Engine**: A worker pool capped at **10 concurrent workers** (Render RAM memory safety ceiling) that runs test cases via an SSRF-guarded HTTP client (10s timeout) with full `context.Context` cancellation. It checks status expectations and **validates response bodies against the documented schema**, and records why a case failed along with a short excerpt of the response.
+4. **Deduplication Engine**: Endpoint-level hash matching (`endpoint_hash`, covering parameters, request and responses). Test cases are regenerated only for new or modified endpoints, or when they came from an older generator version.
+5. **Execution Retention Policy**: An in-process background job runs shortly after boot and then every 24 hours. It deletes runs (and their executions) older than 90 days, keeping usage under Neon's 512MB free-tier cap.
 6. **Coverage Analyzer**: Computes endpoint coverage %, category coverage breakdown, response code distribution, and field coverage for each schema version.
 7. **Regression Detector**: Diffs parsed internal representations between schema versions; flags added, removed, and modified endpoints (parameters, request/response schemas, auth changes). When only `AuthRequired` changes, non-security test cases are preserved and only security cases are regenerated.
 8. **Dashboard APIs**: REST endpoints for schema listing, detail views with test case breakdowns, and execution history with summary statistics.
 9. **Frontend Dashboard**: Next.js 16 + Tailwind CSS 4 + Clerk application with schema management, execution control, coverage analytics, and regression diff visualization.
 10. **CI/CD CLI**: Standalone Go binary (`cmd/cli`) that automates upload → execute → report in a single command, with configurable pass rate thresholds and structured exit codes for pipeline gating.
+
+---
+
+## Test generation
+
+Generation is deterministic: the same spec always yields byte-identical test cases (`internal/generator/testdata/petstore-v1.golden.json` is the golden reference). Values come from the spec's `example`, `examples`, `default`, `const` or `enum` where available. Otherwise they are synthesized from type, format and constraints (with `allOf` merged, the first `oneOf`/`anyOf` variant chosen, and `readOnly` fields never sent). UUIDs are derived from a seed, not random.
+
+| Rule | Category | What it checks | Passes when |
+|---|---|---|---|
+| `POS-VALID` | positive | All inputs valid | documented 2xx (plus a documented 404 for `/{id}` resources) **and** the body matches the response schema |
+| `POS-REQUIRED-ONLY` | positive | Only required inputs | same as above |
+| `NEG-MISSING-PARAM` / `NEG-MISSING-FIELD` | negative | One required parameter / body field omitted | any 4xx |
+| `NEG-WRONG-TYPE-PARAM` / `NEG-WRONG-TYPE-FIELD` | negative | One value of the wrong type | any 4xx |
+| `NEG-INVALID-ENUM` | negative | Value outside an enum | any 4xx |
+| `NEG-MALFORMED-JSON` / `NEG-WRONG-BODY-TYPE` | negative | Broken JSON / wrong top-level type | any 4xx |
+| `BND-RANGE` / `BND-LENGTH` / `BND-ITEMS` | boundary | One field at / just outside `minimum`/`maximum` (incl. exclusive), `minLength`/`maxLength`, `minItems`/`maxItems` | 2xx at the bound, 4xx outside |
+| `SEC-NO-AUTH` | security | Protected endpoint without credentials | 401 or 403 |
+| `SEC-OTHER-USER` | security | `/{id}` resource with `alt_auth_headers` | 403 or 404 (skipped if no alt headers) |
+| `SEC-SQL-INJECTION` / `SEC-XSS` | security | Payload in every free-text input | no 5xx; XSS must not be reflected unescaped in HTML |
+| `SEC-OVERSIZED-BODY` | security | 5 MB body on POST/PUT/PATCH | any 4xx |
+| `SEC-RATE-LIMIT` | security | 30 rapid requests to login/token-like POST endpoints | 429 |
+
+**Variables.** Generated IDs usually don't exist on your API. Set **project variables** (`PUT /api/projects/:id/variables`, or the Executions page) such as `{"petId": "42"}`. You can also pass `variables` per run. Values replace generated path, query and header parameters with the same name, except where a test deliberately sends a specific value (e.g. a boundary or a wrong type).
+
+**Failures explain themselves.** For example: `expected status 4xx, got 201`, `response does not match schema: id: value must be an integer`, or a hint to set variables or `auth_headers`. A short excerpt of the failing response is stored too.
 
 ---
 
@@ -198,11 +223,12 @@ curl -X POST http://localhost:8080/api/schemas/00000000-0000-0000-0000-000000000
   }'
 ```
 
-Each request creates a **run**. The response includes `run_id` and `status` (`completed` or `failed`). List a schema's runs with `GET /api/schemas/:id/runs`, and one run's results with `GET /api/schemas/:id/executions?run_id=<run_id>`.
+Each request creates a **run**. The response includes `run_id`, `status` (`completed` or `failed`) and `skipped` (cases that need configuration you didn't provide, e.g. `alt_auth_headers`). List a schema's runs with `GET /api/schemas/:id/runs`, and one run's results with `GET /api/schemas/:id/executions?run_id=<run_id>`.
 
 #### JSON Payload Attributes:
 - `target_url` (string, required): The root URL of the target API instance being tested. Under the strict target policy its host must be verified for the schema's project.
 - `auth_headers` (object, optional): Default/valid headers supplied to standard authenticated routes.
+- `variables` (object, optional): Overrides project variables for this run, e.g. `{"petId": "42"}`.
 - `alt_auth_headers` (object, optional): Alternative headers supplied to check cross-user authorization boundaries (e.g. User B's token sent to check User A's endpoints to expect `403 Forbidden`).
 
 ### 4. Get Coverage Report

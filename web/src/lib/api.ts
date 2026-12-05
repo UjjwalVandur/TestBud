@@ -110,7 +110,8 @@ export async function triggerExecution(
   schemaId: string,
   targetUrl: string,
   authHeaders?: Record<string, string>,
-  altAuthHeaders?: Record<string, string>
+  altAuthHeaders?: Record<string, string>,
+  variables?: Record<string, string>
 ): Promise<ExecutionRunResult> {
   return request(`/api/schemas/${schemaId}/executions`, {
     method: "POST",
@@ -119,6 +120,7 @@ export async function triggerExecution(
       target_url: targetUrl,
       auth_headers: authHeaders,
       alt_auth_headers: altAuthHeaders,
+      variables,
     }),
   });
 }
@@ -138,6 +140,21 @@ export async function listRuns(schemaId: string): Promise<RunItem[]> {
 /* ── Projects ── */
 export async function listProjects(): Promise<Project[]> {
   return request("/api/projects");
+}
+
+export async function getProject(id: string): Promise<Project> {
+  return request(`/api/projects/${id}`);
+}
+
+export async function setProjectVariables(
+  id: string,
+  variables: Record<string, string>
+): Promise<Project> {
+  return request(`/api/projects/${id}/variables`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ variables }),
+  });
 }
 
 export async function createProject(name: string): Promise<Project> {

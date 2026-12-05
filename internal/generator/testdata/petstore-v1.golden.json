@@ -1,0 +1,577 @@
+[
+  {
+    "endpoint": "GET /pets",
+    "rule_id": "POS-VALID",
+    "case_key": "c94d54c61ebdf24e32edf75f",
+    "name": "Valid request",
+    "category": "positive",
+    "expectation": {
+      "status_codes": [
+        200
+      ],
+      "validate_body": true
+    },
+    "payload": {
+      "query_params": {
+        "limit": "1"
+      },
+      "description": "Valid request",
+      "use_variables": true
+    }
+  },
+  {
+    "endpoint": "GET /pets",
+    "rule_id": "POS-REQUIRED-ONLY",
+    "case_key": "23af1e3c7e56742b32b86879",
+    "name": "Valid request with only required inputs",
+    "category": "positive",
+    "expectation": {
+      "status_codes": [
+        200
+      ],
+      "validate_body": true
+    },
+    "payload": {
+      "description": "Valid request with only required inputs",
+      "use_variables": true
+    }
+  },
+  {
+    "endpoint": "GET /pets",
+    "rule_id": "NEG-WRONG-TYPE-PARAM",
+    "case_key": "9704bfcedc82577d1c62b0b0",
+    "name": "Non-integer value for query parameter `limit`",
+    "category": "negative",
+    "expectation": {
+      "status_classes": [
+        4
+      ],
+      "validate_body": true
+    },
+    "payload": {
+      "query_params": {
+        "limit": "not-a-number"
+      },
+      "description": "Non-integer value for query parameter `limit`",
+      "use_variables": true,
+      "pinned_params": [
+        "limit"
+      ]
+    }
+  },
+  {
+    "endpoint": "GET /pets",
+    "rule_id": "BND-RANGE",
+    "case_key": "433fa04ea89ecf89a23208ca",
+    "name": "Query parameter `limit` at minimum (1)",
+    "category": "boundary",
+    "expectation": {
+      "status_codes": [
+        200
+      ],
+      "validate_body": true
+    },
+    "payload": {
+      "query_params": {
+        "limit": "1"
+      },
+      "description": "Query parameter `limit` at minimum (1)",
+      "use_variables": true,
+      "pinned_params": [
+        "limit"
+      ]
+    }
+  },
+  {
+    "endpoint": "GET /pets",
+    "rule_id": "BND-RANGE",
+    "case_key": "63c63e5ed369ad900bc61345",
+    "name": "Query parameter `limit` below minimum (0)",
+    "category": "boundary",
+    "expectation": {
+      "status_classes": [
+        4
+      ],
+      "validate_body": true
+    },
+    "payload": {
+      "query_params": {
+        "limit": "0"
+      },
+      "description": "Query parameter `limit` below minimum (0)",
+      "use_variables": true,
+      "pinned_params": [
+        "limit"
+      ]
+    }
+  },
+  {
+    "endpoint": "GET /pets",
+    "rule_id": "BND-RANGE",
+    "case_key": "967e6215a1d46e8c57f1114c",
+    "name": "Query parameter `limit` at maximum (100)",
+    "category": "boundary",
+    "expectation": {
+      "status_codes": [
+        200
+      ],
+      "validate_body": true
+    },
+    "payload": {
+      "query_params": {
+        "limit": "100"
+      },
+      "description": "Query parameter `limit` at maximum (100)",
+      "use_variables": true,
+      "pinned_params": [
+        "limit"
+      ]
+    }
+  },
+  {
+    "endpoint": "GET /pets",
+    "rule_id": "BND-RANGE",
+    "case_key": "5d495bab51f811bfcef42042",
+    "name": "Query parameter `limit` above maximum (101)",
+    "category": "boundary",
+    "expectation": {
+      "status_classes": [
+        4
+      ],
+      "validate_body": true
+    },
+    "payload": {
+      "query_params": {
+        "limit": "101"
+      },
+      "description": "Query parameter `limit` above maximum (101)",
+      "use_variables": true,
+      "pinned_params": [
+        "limit"
+      ]
+    }
+  },
+  {
+    "endpoint": "POST /pets",
+    "rule_id": "POS-VALID",
+    "case_key": "4f8c8aff91e1d7a28cdeb1da",
+    "name": "Valid request",
+    "category": "positive",
+    "expectation": {
+      "status_codes": [
+        201
+      ],
+      "validate_body": true
+    },
+    "payload": {
+      "body": {
+        "name": "sample",
+        "tag": "sample"
+      },
+      "content_type": "application/json",
+      "description": "Valid request",
+      "use_variables": true
+    }
+  },
+  {
+    "endpoint": "POST /pets",
+    "rule_id": "POS-REQUIRED-ONLY",
+    "case_key": "d7c2c6e8ecd8e1ac43b1ea93",
+    "name": "Valid request with only required inputs",
+    "category": "positive",
+    "expectation": {
+      "status_codes": [
+        201
+      ],
+      "validate_body": true
+    },
+    "payload": {
+      "body": {
+        "name": "sample"
+      },
+      "content_type": "application/json",
+      "description": "Valid request with only required inputs",
+      "use_variables": true
+    }
+  },
+  {
+    "endpoint": "POST /pets",
+    "rule_id": "NEG-MISSING-FIELD",
+    "case_key": "d283ab4deac5779845a8d5b0",
+    "name": "Missing required body field `name`",
+    "category": "negative",
+    "expectation": {
+      "status_classes": [
+        4
+      ],
+      "validate_body": true
+    },
+    "payload": {
+      "body": {
+        "tag": "sample"
+      },
+      "content_type": "application/json",
+      "description": "Missing required body field `name`",
+      "use_variables": true
+    }
+  },
+  {
+    "endpoint": "POST /pets",
+    "rule_id": "NEG-WRONG-TYPE-FIELD",
+    "case_key": "a5a0146345fbce2756e1eb5d",
+    "name": "Wrong JSON type for body field `name` (expected string)",
+    "category": "negative",
+    "expectation": {
+      "status_classes": [
+        4
+      ],
+      "validate_body": true
+    },
+    "payload": {
+      "body": {
+        "name": 12345,
+        "tag": "sample"
+      },
+      "content_type": "application/json",
+      "description": "Wrong JSON type for body field `name` (expected string)",
+      "use_variables": true
+    }
+  },
+  {
+    "endpoint": "POST /pets",
+    "rule_id": "NEG-WRONG-TYPE-FIELD",
+    "case_key": "f72171c7aa7dbb9d849874b0",
+    "name": "Wrong JSON type for body field `tag` (expected string)",
+    "category": "negative",
+    "expectation": {
+      "status_classes": [
+        4
+      ],
+      "validate_body": true
+    },
+    "payload": {
+      "body": {
+        "name": "sample",
+        "tag": 12345
+      },
+      "content_type": "application/json",
+      "description": "Wrong JSON type for body field `tag` (expected string)",
+      "use_variables": true
+    }
+  },
+  {
+    "endpoint": "POST /pets",
+    "rule_id": "NEG-MALFORMED-JSON",
+    "case_key": "d1130c512663db09fbe6ab11",
+    "name": "Malformed JSON body",
+    "category": "negative",
+    "expectation": {
+      "status_classes": [
+        4
+      ],
+      "validate_body": true
+    },
+    "payload": {
+      "raw_body": "{\"testbud\": \"malformed\",",
+      "content_type": "application/json",
+      "description": "Malformed JSON body",
+      "use_variables": true
+    }
+  },
+  {
+    "endpoint": "POST /pets",
+    "rule_id": "NEG-WRONG-BODY-TYPE",
+    "case_key": "d787966029df1d43e6d57e87",
+    "name": "Request body of the wrong JSON type",
+    "category": "negative",
+    "expectation": {
+      "status_classes": [
+        4
+      ],
+      "validate_body": true
+    },
+    "payload": {
+      "body": [
+        "testbud"
+      ],
+      "content_type": "application/json",
+      "description": "Request body of the wrong JSON type",
+      "use_variables": true
+    }
+  },
+  {
+    "endpoint": "POST /pets",
+    "rule_id": "BND-LENGTH",
+    "case_key": "7db569412a15c8eb745134ce",
+    "name": "Body field `name` at minLength (1)",
+    "category": "boundary",
+    "expectation": {
+      "status_codes": [
+        201
+      ],
+      "validate_body": true
+    },
+    "payload": {
+      "body": {
+        "name": "a",
+        "tag": "sample"
+      },
+      "content_type": "application/json",
+      "description": "Body field `name` at minLength (1)",
+      "use_variables": true
+    }
+  },
+  {
+    "endpoint": "POST /pets",
+    "rule_id": "BND-LENGTH",
+    "case_key": "b3053aad944dfad0b989954d",
+    "name": "Body field `name` below minLength (0)",
+    "category": "boundary",
+    "expectation": {
+      "status_classes": [
+        4
+      ],
+      "validate_body": true
+    },
+    "payload": {
+      "body": {
+        "name": "",
+        "tag": "sample"
+      },
+      "content_type": "application/json",
+      "description": "Body field `name` below minLength (0)",
+      "use_variables": true
+    }
+  },
+  {
+    "endpoint": "POST /pets",
+    "rule_id": "BND-LENGTH",
+    "case_key": "d479224d4a18a829cb60339c",
+    "name": "Body field `name` at maxLength (100)",
+    "category": "boundary",
+    "expectation": {
+      "status_codes": [
+        201
+      ],
+      "validate_body": true
+    },
+    "payload": {
+      "body": {
+        "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "tag": "sample"
+      },
+      "content_type": "application/json",
+      "description": "Body field `name` at maxLength (100)",
+      "use_variables": true
+    }
+  },
+  {
+    "endpoint": "POST /pets",
+    "rule_id": "BND-LENGTH",
+    "case_key": "17bd6ed34ce6ddb96c30e385",
+    "name": "Body field `name` above maxLength (101)",
+    "category": "boundary",
+    "expectation": {
+      "status_classes": [
+        4
+      ],
+      "validate_body": true
+    },
+    "payload": {
+      "body": {
+        "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "tag": "sample"
+      },
+      "content_type": "application/json",
+      "description": "Body field `name` above maxLength (101)",
+      "use_variables": true
+    }
+  },
+  {
+    "endpoint": "POST /pets",
+    "rule_id": "SEC-SQL-INJECTION",
+    "case_key": "cfa42dc2bf14d011e4a5bbd4",
+    "name": "SQL injection payload in string inputs",
+    "category": "security",
+    "expectation": {
+      "below_status": 500
+    },
+    "payload": {
+      "body": {
+        "name": "' OR '1'='1' --",
+        "tag": "' OR '1'='1' --"
+      },
+      "content_type": "application/json",
+      "description": "SQL injection payload in string inputs",
+      "use_variables": true
+    }
+  },
+  {
+    "endpoint": "POST /pets",
+    "rule_id": "SEC-XSS",
+    "case_key": "2d1c139b066de0461ea51301",
+    "name": "Script payload in string inputs",
+    "category": "security",
+    "expectation": {
+      "below_status": 500,
+      "not_reflected": "\u003cscript\u003ealert(\"testbud\")\u003c/script\u003e"
+    },
+    "payload": {
+      "body": {
+        "name": "\u003cscript\u003ealert(\"testbud\")\u003c/script\u003e",
+        "tag": "\u003cscript\u003ealert(\"testbud\")\u003c/script\u003e"
+      },
+      "content_type": "application/json",
+      "description": "Script payload in string inputs",
+      "use_variables": true
+    }
+  },
+  {
+    "endpoint": "POST /pets",
+    "rule_id": "SEC-OVERSIZED-BODY",
+    "case_key": "511018fefbd74cf5a7205182",
+    "name": "5 MB request body",
+    "category": "security",
+    "expectation": {
+      "status_classes": [
+        4
+      ]
+    },
+    "payload": {
+      "content_type": "application/json",
+      "description": "5 MB request body",
+      "use_variables": true,
+      "is_oversized_probe": true,
+      "oversized_bytes": 5242880
+    }
+  },
+  {
+    "endpoint": "DELETE /pets/{petId}",
+    "rule_id": "POS-VALID",
+    "case_key": "4b24060954915ebb9caa445f",
+    "name": "Valid request",
+    "category": "positive",
+    "expectation": {
+      "status_codes": [
+        204
+      ],
+      "validate_body": true
+    },
+    "payload": {
+      "path_params": {
+        "petId": "1"
+      },
+      "description": "Valid request",
+      "use_variables": true
+    }
+  },
+  {
+    "endpoint": "DELETE /pets/{petId}",
+    "rule_id": "NEG-WRONG-TYPE-PARAM",
+    "case_key": "2b20ce85dcab6791cdd92b65",
+    "name": "Non-integer value for path parameter `petId`",
+    "category": "negative",
+    "expectation": {
+      "status_classes": [
+        4
+      ],
+      "validate_body": true
+    },
+    "payload": {
+      "path_params": {
+        "petId": "not-a-number"
+      },
+      "description": "Non-integer value for path parameter `petId`",
+      "use_variables": true,
+      "pinned_params": [
+        "petId"
+      ]
+    }
+  },
+  {
+    "endpoint": "DELETE /pets/{petId}",
+    "rule_id": "SEC-NO-AUTH",
+    "case_key": "8a5b5367fc7cc3d0fbb912e7",
+    "name": "Request without credentials",
+    "category": "security",
+    "expectation": {
+      "status_codes": [
+        401,
+        403
+      ]
+    },
+    "payload": {
+      "path_params": {
+        "petId": "1"
+      },
+      "description": "Request without credentials",
+      "use_variables": true,
+      "omit_auth": true
+    }
+  },
+  {
+    "endpoint": "DELETE /pets/{petId}",
+    "rule_id": "SEC-OTHER-USER",
+    "case_key": "e97bed8d170379bdb285f219",
+    "name": "Access resource petId with another user's credentials",
+    "category": "security",
+    "expectation": {
+      "status_codes": [
+        403,
+        404
+      ]
+    },
+    "payload": {
+      "path_params": {
+        "petId": "1"
+      },
+      "description": "Access resource petId with another user's credentials",
+      "use_variables": true,
+      "use_other_user_auth": true
+    }
+  },
+  {
+    "endpoint": "GET /pets/{petId}",
+    "rule_id": "POS-VALID",
+    "case_key": "3bd74802baf9a24b53f5577c",
+    "name": "Valid request",
+    "category": "positive",
+    "expectation": {
+      "status_codes": [
+        200,
+        404
+      ],
+      "validate_body": true
+    },
+    "payload": {
+      "path_params": {
+        "petId": "1"
+      },
+      "description": "Valid request",
+      "use_variables": true
+    }
+  },
+  {
+    "endpoint": "GET /pets/{petId}",
+    "rule_id": "NEG-WRONG-TYPE-PARAM",
+    "case_key": "b734641e9fbc3d7ce9ff0c16",
+    "name": "Non-integer value for path parameter `petId`",
+    "category": "negative",
+    "expectation": {
+      "status_classes": [
+        4
+      ],
+      "validate_body": true
+    },
+    "payload": {
+      "path_params": {
+        "petId": "not-a-number"
+      },
+      "description": "Non-integer value for path parameter `petId`",
+      "use_variables": true,
+      "pinned_params": [
+        "petId"
+      ]
+    }
+  }
+]

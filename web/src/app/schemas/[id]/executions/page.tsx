@@ -6,12 +6,29 @@ import { useParams } from "next/navigation";
 import {
   ApiError,
   addTarget,
+  getProject,
   getSchemaDetail,
   listExecutions,
+  setProjectVariables,
   triggerExecution,
   verifyTarget,
 } from "@/lib/api";
-import type { ExecutionListResult, ExecutionRunResult, TargetItem } from "@/lib/types";
+import type { ExecutionListResult, ExecutionRunResult, Project, TargetItem } from "@/lib/types";
+
+/** Parses an optional JSON object of string values entered in a textarea. */
+function parseStringMap(label: string, s: string): Record<string, string> | undefined {
+  if (!s.trim()) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(s);
+  } catch {
+    throw new Error(`${label} must be valid JSON`);
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`${label} must be a JSON object`);
+  }
+  return Object.fromEntries(Object.entries(parsed).map(([k, v]) => [k, String(v)]));
+}
 
 export default function ExecutionsPage() {
   const params = useParams();
@@ -25,7 +42,14 @@ export default function ExecutionsPage() {
   const [targetUrl, setTargetUrl] = useState("");
   const [authHeaders, setAuthHeaders] = useState("");
   const [altAuthHeaders, setAltAuthHeaders] = useState("");
+  const [runVariables, setRunVariables] = useState("");
   const [running, setRunning] = useState(false);
+
+  // Project variables: real values (e.g. an existing petId) for generated parameters.
+  const [project, setProject] = useState<Project | null>(null);
+  const [varsText, setVarsText] = useState("");
+  const [savingVars, setSavingVars] = useState(false);
+  const [varsMessage, setVarsMessage] = useState("");
   const [runResult, setRunResult] = useState<ExecutionRunResult | null>(null);
 
   // Target ownership verification (required when the server runs in strict mode).
@@ -44,8 +68,30 @@ export default function ExecutionsPage() {
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     refresh(true);
+    getSchemaDetail(schemaId)
+      .then((schema) => getProject(schema.project_id))
+      .then((p) => {
+        setProject(p);
+        setVarsText(Object.keys(p.variables).length ? JSON.stringify(p.variables, null, 2) : "");
+      })
+      .catch((e: Error) => setError(e.message));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [schemaId]);
+
+  async function handleSaveVariables() {
+    if (!project) return;
+    setSavingVars(true);
+    setVarsMessage("");
+    try {
+      const updated = await setProjectVariables(project.id, parseStringMap("Variables", varsText) ?? {});
+      setProject(updated);
+      setVarsMessage("Saved");
+    } catch (ex: unknown) {
+      setVarsMessage((ex as Error).message);
+    } finally {
+      setSavingVars(false);
+    }
+  }
 
   async function handleTrigger(e: React.FormEvent) {
     e.preventDefault();
@@ -53,15 +99,12 @@ export default function ExecutionsPage() {
     setError("");
     setRunResult(null);
     try {
-      const parseHeaders = (s: string) => {
-        if (!s.trim()) return undefined;
-        return JSON.parse(s) as Record<string, string>;
-      };
       const result = await triggerExecution(
         schemaId,
         targetUrl,
-        parseHeaders(authHeaders),
-        parseHeaders(altAuthHeaders)
+        parseStringMap("Auth headers", authHeaders),
+        parseStringMap("Alt auth headers", altAuthHeaders),
+        parseStringMap("Run variables", runVariables)
       );
       setRunResult(result);
       setShowTrigger(false);
@@ -145,7 +188,11 @@ export default function ExecutionsPage() {
       {runResult && (
         <div className="mb-6 rounded-xl bg-[var(--accent-emerald)]/10 border border-[var(--accent-emerald)]/20 px-5 py-4 text-sm text-[var(--accent-emerald)]">
           Run {runResult.status}: {runResult.passed} passed, {runResult.failed}{" "}
-          failed out of {runResult.total} test cases.
+          failed out of {runResult.total} test cases
+          {runResult.skipped > 0 && (
+            <> ({runResult.skipped} skipped: add alt auth headers to run cross-user checks)</>
+          )}
+          .
         </div>
       )}
 
@@ -256,6 +303,18 @@ export default function ExecutionsPage() {
                   className="w-full font-mono text-xs"
                 />
               </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
+                  Run Variables (JSON, optional; override project variables)
+                </label>
+                <textarea
+                  value={runVariables}
+                  onChange={(e) => setRunVariables(e.target.value)}
+                  placeholder={'{"petId": "42"}'}
+                  rows={2}
+                  className="w-full font-mono text-xs"
+                />
+              </div>
               <div className="flex justify-end gap-3 mt-2">
                 <button
                   type="button"
@@ -274,6 +333,29 @@ export default function ExecutionsPage() {
               </div>
             </form>
           </div>
+        </div>
+      )}
+
+      {project && (
+        <div className="glass-card mb-8 p-6">
+          <div className="mb-2 flex items-center justify-between">
+            <h2 className="text-base font-semibold">Project variables · {project.name}</h2>
+            <button onClick={handleSaveVariables} disabled={savingVars} className="btn-secondary">
+              {savingVars ? "Saving…" : "Save"}
+            </button>
+          </div>
+          <p className="mb-3 text-xs text-[var(--text-secondary)]">
+            Values replace generated path, query and header parameters with the same name, so positive tests can
+            address resources that exist (e.g. <code>{'{"petId": "42"}'}</code>).
+          </p>
+          <textarea
+            value={varsText}
+            onChange={(e) => setVarsText(e.target.value)}
+            placeholder={'{"petId": "42"}'}
+            rows={3}
+            className="w-full font-mono text-xs"
+          />
+          {varsMessage && <p className="mt-2 text-xs text-[var(--text-muted)]">{varsMessage}</p>}
         </div>
       )}
 
@@ -361,7 +443,7 @@ export default function ExecutionsPage() {
               <thead>
                 <tr className="text-left text-[var(--text-muted)] text-xs uppercase tracking-wider">
                   <th className="px-6 py-3 font-medium">Status</th>
-                  <th className="px-6 py-3 font-medium">Category</th>
+                  <th className="px-6 py-3 font-medium">Test</th>
                   <th className="px-6 py-3 font-medium">Expected</th>
                   <th className="px-6 py-3 font-medium">Actual</th>
                   <th className="px-6 py-3 font-medium">Response</th>
@@ -384,14 +466,29 @@ export default function ExecutionsPage() {
                       </span>
                     </td>
                     <td className="px-6 py-3">
-                      <span
-                        className={`cat-${ex.category} rounded-md px-2 py-0.5 text-xs font-medium`}
-                      >
-                        {ex.category}
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`cat-${ex.category} rounded-md px-2 py-0.5 text-xs font-medium`}
+                        >
+                          {ex.category}
+                        </span>
+                        <span className="text-xs">{ex.name}</span>
+                      </div>
+                      {!ex.passed && ex.failure_reasons.length > 0 && (
+                        <ul className="mt-1.5 list-disc pl-5 text-xs text-[var(--accent-rose)]">
+                          {ex.failure_reasons.map((r, i) => (
+                            <li key={i}>{r}</li>
+                          ))}
+                        </ul>
+                      )}
+                      {!ex.passed && ex.response_snippet && (
+                        <pre className="mt-1.5 max-w-xl overflow-x-auto rounded bg-black/40 p-2 text-[10px] text-[var(--text-muted)]">
+                          {ex.response_snippet}
+                        </pre>
+                      )}
                     </td>
-                    <td className="px-6 py-3 font-mono text-xs">
-                      {ex.expected_status}
+                    <td className="px-6 py-3 font-mono text-xs whitespace-nowrap">
+                      {ex.expected || ex.expected_status}
                     </td>
                     <td className="px-6 py-3 font-mono text-xs">
                       {ex.actual_status}
