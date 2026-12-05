@@ -16,24 +16,26 @@ import (
 // the regression diff between them.
 type RegressionService struct {
 	schemaRepo repository.SchemaRepository
+	access     Access
 	logger     *slog.Logger
 }
 
 // NewRegressionService creates a new RegressionService.
-func NewRegressionService(schemaRepo repository.SchemaRepository, logger *slog.Logger) *RegressionService {
+func NewRegressionService(schemaRepo repository.SchemaRepository, ownership OwnershipLookup, logger *slog.Logger) *RegressionService {
 	return &RegressionService{
 		schemaRepo: schemaRepo,
+		access:     NewAccess(ownership),
 		logger:     logger,
 	}
 }
 
-// ErrSchemaNotFound is returned when the target schema does not exist.
-var ErrSchemaNotFound = fmt.Errorf("schema not found")
-
 // GetRegressionReport computes the diff between the given schema and its
 // predecessor in the same project. If no predecessor exists, all target
 // endpoints are reported as added.
-func (s *RegressionService) GetRegressionReport(ctx context.Context, schemaID uuid.UUID) (*regression.RegressionReport, error) {
+func (s *RegressionService) GetRegressionReport(ctx context.Context, userID, schemaID uuid.UUID) (*regression.RegressionReport, error) {
+	if err := s.access.Schema(ctx, userID, schemaID); err != nil {
+		return nil, err
+	}
 	// 1. Load target schema with endpoints.
 	target, err := s.schemaRepo.FindByID(ctx, schemaID)
 	if err != nil {

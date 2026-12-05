@@ -2,6 +2,11 @@ package main
 
 import (
 	"bytes"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -195,5 +200,43 @@ func TestRunMissingFlags(t *testing.T) {
 	code := run([]string{}, &stdout, &stderr)
 	if code != exitInfra {
 		t.Errorf("exit code = %d, want %d", code, exitInfra)
+	}
+}
+
+func TestRunGatesOnItsOwnRunOnly(t *testing.T) {
+	const runID = "11111111-2222-3333-4444-555555555555"
+	var gotRunQuery string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/schemas":
+			_, _ = w.Write([]byte(`{"schema_id":"aaaaaaaa-0000-0000-0000-000000000000","endpoint_count":1}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/executions"):
+			_, _ = w.Write([]byte(`{"run_id":"` + runID + `","total":1,"passed":1,"failed":0}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/executions"):
+			gotRunQuery = r.URL.Query().Get("run_id")
+			_, _ = w.Write([]byte(`{"summary":{"total":1,"passed":1,"failed":0},"executions":[{"passed":true}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	schema := filepath.Join(t.TempDir(), "openapi.yaml")
+	if err := os.WriteFile(schema, []byte("openapi: 3.0.3"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"--api-url", srv.URL, "--api-key", "k", "--project-id", "p", "--version", "1",
+		"--schema-file", schema, "--target-url", "https://api.example.com",
+	}, &stdout, &stderr)
+	if code != exitOK {
+		t.Fatalf("exit code = %d, stderr = %s", code, stderr.String())
+	}
+	if gotRunQuery != runID {
+		t.Fatalf("details fetched with run_id=%q, want %q (must not use whole schema history)", gotRunQuery, runID)
 	}
 }

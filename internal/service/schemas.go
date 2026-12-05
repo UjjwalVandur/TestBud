@@ -25,7 +25,10 @@ type TestCaseGenerator interface {
 type SchemaService struct {
 	parser    SchemaParser
 	repo      repository.SchemaRepository
+	projects  repository.ProjectRepository
+	access    Access
 	generator TestCaseGenerator
+	limits    Limits
 }
 
 type UploadSchemaInput struct {
@@ -42,24 +45,47 @@ type UploadSchemaResult struct {
 	EndpointCount  int       `json:"endpoint_count"`
 }
 
-func NewSchemaService(parser SchemaParser, repo repository.SchemaRepository, generator TestCaseGenerator) *SchemaService {
-	return &SchemaService{parser: parser, repo: repo, generator: generator}
+func NewSchemaService(
+	parser SchemaParser,
+	repo repository.SchemaRepository,
+	projects repository.ProjectRepository,
+	generator TestCaseGenerator,
+	limits Limits,
+) *SchemaService {
+	return &SchemaService{
+		parser:    parser,
+		repo:      repo,
+		projects:  projects,
+		access:    NewAccess(projects),
+		generator: generator,
+		limits:    limits,
+	}
 }
 
 func (s *SchemaService) UploadSchema(ctx context.Context, input UploadSchemaInput) (UploadSchemaResult, error) {
 	if input.ProjectID == uuid.Nil {
-		return UploadSchemaResult{}, fmt.Errorf("project_id is required")
+		return UploadSchemaResult{}, Invalid("project_id is required")
 	}
 	if input.UploadedBy == uuid.Nil {
-		return UploadSchemaResult{}, fmt.Errorf("uploaded_by is required")
+		return UploadSchemaResult{}, Invalid("uploaded_by is required")
 	}
 	if input.Version == "" {
-		return UploadSchemaResult{}, fmt.Errorf("version is required")
+		return UploadSchemaResult{}, Invalid("version is required")
+	}
+	if len(input.Version) > 100 {
+		return UploadSchemaResult{}, Invalid("version must be at most 100 characters")
+	}
+	// The uploader must own the target project.
+	if err := s.access.Project(ctx, input.UploadedBy, input.ProjectID); err != nil {
+		return UploadSchemaResult{}, err
 	}
 
 	parsed, err := s.parser.Parse(ctx, input.RawBytes)
 	if err != nil {
-		return UploadSchemaResult{}, err
+		return UploadSchemaResult{}, InvalidWithCause("invalid schema", err)
+	}
+	if len(parsed.Endpoints) > s.limits.MaxEndpointsPerSchema {
+		return UploadSchemaResult{}, Invalid("schema has %d endpoints; the limit is %d", len(parsed.Endpoints), s.limits.MaxEndpointsPerSchema)
 	}
 
 	// DEV-2: Short-circuit if an identical schema already exists for this project.
@@ -76,6 +102,14 @@ func (s *SchemaService) UploadSchema(ctx context.Context, input UploadSchemaInpu
 		}, nil
 	}
 
+	schemaCount, err := s.projects.CountSchemasInProject(ctx, input.ProjectID)
+	if err != nil {
+		return UploadSchemaResult{}, err
+	}
+	if int(schemaCount) >= s.limits.MaxSchemasPerProject {
+		return UploadSchemaResult{}, QuotaExceeded("schema_limit", fmt.Sprintf("schema version limit reached (%d) for this project", s.limits.MaxSchemasPerProject))
+	}
+
 	schema := &models.Schema{
 		ProjectID:      input.ProjectID,
 		Version:        input.Version,
@@ -86,7 +120,7 @@ func (s *SchemaService) UploadSchema(ctx context.Context, input UploadSchemaInpu
 	}
 	endpoints, err := toModelEndpoints(parsed.Endpoints)
 	if err != nil {
-		return UploadSchemaResult{}, err
+		return UploadSchemaResult{}, InvalidWithCause("invalid schema", err)
 	}
 
 	// Retrieve the latest schema for deduplication comparison (Week 2 dedup logic)
@@ -185,28 +219,36 @@ type SchemaListItem struct {
 	UploadedAt     string    `json:"uploaded_at"`
 }
 
-// ListSchemas returns all schemas uploaded by the given user, optionally filtered
-// by project. Used by the dashboard schema list view.
+// ListSchemas returns all schemas in projects owned by the user, optionally
+// filtered to one project. Used by the dashboard schema list view.
 func (s *SchemaService) ListSchemas(ctx context.Context, userID uuid.UUID, projectID uuid.UUID) ([]SchemaListItem, error) {
-	schemas, err := s.repo.FindByUploadedBy(ctx, userID, projectID)
+	if projectID != uuid.Nil {
+		if err := s.access.Project(ctx, userID, projectID); err != nil {
+			return nil, err
+		}
+	}
+	schemas, err := s.repo.ListSchemasForOwner(ctx, userID, projectID)
 	if err != nil {
 		return nil, fmt.Errorf("list schemas: %w", err)
 	}
 
+	ids := make([]uuid.UUID, 0, len(schemas))
+	for _, schema := range schemas {
+		ids = append(ids, schema.ID)
+	}
+	counts, err := s.repo.CountEndpointsBySchema(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+
 	items := make([]SchemaListItem, 0, len(schemas))
 	for _, schema := range schemas {
-		// Use GetEndpointsWithTestCases to count endpoints without loading
-		// full test case bodies — endpoints are lightweight here.
-		endpoints, err := s.repo.GetEndpointsWithTestCases(ctx, schema.ID)
-		if err != nil {
-			return nil, fmt.Errorf("count endpoints for schema %s: %w", schema.ID, err)
-		}
 		items = append(items, SchemaListItem{
 			SchemaID:       schema.ID,
 			ProjectID:      schema.ProjectID,
 			Version:        schema.Version,
 			OpenAPIVersion: schema.OpenAPIVersion,
-			EndpointCount:  len(endpoints),
+			EndpointCount:  counts[schema.ID],
 			UploadedAt:     schema.UploadedAt.UTC().Format("2006-01-02T15:04:05Z"),
 		})
 	}
@@ -243,7 +285,10 @@ type SchemaDetailResult struct {
 }
 
 // GetTestCasesByEndpoint returns the generated test cases for a specific endpoint.
-func (s *SchemaService) GetTestCasesByEndpoint(ctx context.Context, endpointID uuid.UUID) ([]TestCaseDetail, error) {
+func (s *SchemaService) GetTestCasesByEndpoint(ctx context.Context, userID, endpointID uuid.UUID) ([]TestCaseDetail, error) {
+	if err := s.access.Endpoint(ctx, userID, endpointID); err != nil {
+		return nil, err
+	}
 	testCases, err := s.repo.GetTestCasesByEndpoint(ctx, endpointID)
 	if err != nil {
 		return nil, fmt.Errorf("get test cases by endpoint: %w", err)
@@ -262,7 +307,10 @@ func (s *SchemaService) GetTestCasesByEndpoint(ctx context.Context, endpointID u
 }
 
 // GetSchemaDetail returns full schema details with endpoint and test case breakdowns.
-func (s *SchemaService) GetSchemaDetail(ctx context.Context, schemaID uuid.UUID) (*SchemaDetailResult, error) {
+func (s *SchemaService) GetSchemaDetail(ctx context.Context, userID, schemaID uuid.UUID) (*SchemaDetailResult, error) {
+	if err := s.access.Schema(ctx, userID, schemaID); err != nil {
+		return nil, err
+	}
 	schema, err := s.repo.FindByIDWithDetails(ctx, schemaID)
 	if err != nil {
 		return nil, fmt.Errorf("get schema detail: %w", err)

@@ -9,7 +9,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/UjjwalVandur/TestBud/internal/models"
 	"github.com/UjjwalVandur/TestBud/internal/service"
 )
 
@@ -24,11 +23,11 @@ func (s stubUploader) ListSchemas(_ context.Context, _ uuid.UUID, _ uuid.UUID) (
 	return nil, nil
 }
 
-func (s stubUploader) GetSchemaDetail(_ context.Context, _ uuid.UUID) (*service.SchemaDetailResult, error) {
+func (s stubUploader) GetSchemaDetail(_ context.Context, _, _ uuid.UUID) (*service.SchemaDetailResult, error) {
 	return nil, nil
 }
 
-func (s stubUploader) GetTestCasesByEndpoint(_ context.Context, _ uuid.UUID) ([]service.TestCaseDetail, error) {
+func (s stubUploader) GetTestCasesByEndpoint(_ context.Context, _, _ uuid.UUID) ([]service.TestCaseDetail, error) {
 	return nil, nil
 }
 
@@ -41,8 +40,12 @@ func (s stubLookup) FindUserIDByAPIKey(_ context.Context, _ string) (uuid.UUID, 
 	return s.userID, nil
 }
 
-func (s stubLookup) GetOrCreateUserByClerkID(_ context.Context, _ string, _ string) (*models.User, error) {
-	return &models.User{ID: s.userID}, nil
+func (s stubLookup) FindUserIDByClerkID(_ context.Context, _ string) (uuid.UUID, error) {
+	return s.userID, nil
+}
+
+func (s stubLookup) CreateClerkUser(_ context.Context, _, _ string) (uuid.UUID, error) {
+	return s.userID, nil
 }
 
 func TestRouterHealthEndpoint(t *testing.T) {
@@ -92,5 +95,31 @@ func TestRouterRequestLoggerNilLogger(t *testing.T) {
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /health with nil logger: status = %d, want %d", rec.Code, http.StatusOK)
+	}
+}
+
+func TestRouterNewRoutesRequireAuth(t *testing.T) {
+	r := NewRouter(RouterDependencies{
+		Logger:        slog.Default(),
+		SchemaService: stubUploader{},
+		UserLookup:    stubLookup{userID: uuid.Nil},
+	})
+	routes := []struct{ method, path string }{
+		{http.MethodGet, "/api/projects"},
+		{http.MethodPost, "/api/projects"},
+		{http.MethodGet, "/api/keys"},
+		{http.MethodPost, "/api/keys"},
+		{http.MethodDelete, "/api/keys/" + uuid.NewString()},
+		{http.MethodGet, "/api/schemas/" + uuid.NewString() + "/runs"},
+		{http.MethodPost, "/api/projects/" + uuid.NewString() + "/targets"},
+	}
+	for _, rt := range routes {
+		req := httptest.NewRequest(rt.method, rt.path, nil)
+		req.Header.Set("X-API-Key", "revoked")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s: status = %d, want 401", rt.method, rt.path, rec.Code)
+		}
 	}
 }

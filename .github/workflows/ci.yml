@@ -21,6 +21,20 @@ jobs:
   backend:
     name: Backend (lint, vet, test)
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: testbud
+          POSTGRES_PASSWORD: testbud
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U testbud"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 20
     steps:
       - uses: actions/checkout@v4
 
@@ -44,7 +58,9 @@ jobs:
         with:
           version: v2.15.0
 
-      - name: Test (race)
+      - name: Test (race, incl. Postgres integration tests)
+        env:
+          TEST_DATABASE_URL: postgres://testbud:testbud@localhost:5432/postgres?sslmode=disable
         run: go test -race -count=1 -coverprofile=coverage.out ./...
 
   frontend:

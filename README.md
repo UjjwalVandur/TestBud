@@ -25,7 +25,7 @@ TestBud is a portfolio-grade, production-style platform built entirely on free-t
 
 ## Requirements
 
-- Go 1.25 or newer (see `go.mod`)
+- Go 1.26 or newer (see `go.mod`)
 - Node.js 20+ (frontend)
 - PostgreSQL database (e.g. Neon free-tier, 1 branch)
 

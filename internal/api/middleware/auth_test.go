@@ -2,119 +2,188 @@ package middleware
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-
-	"github.com/UjjwalVandur/TestBud/internal/models"
+	"golang.org/x/time/rate"
 )
 
 type stubLookup struct {
-	userID uuid.UUID
-	err    error
+	apiKeyUser uuid.UUID
+	clerkUser  uuid.UUID
+	createdID  uuid.UUID
+	err        error
+
+	clerkLookups atomic.Int32
+	creates      atomic.Int32
+	lastEmail    string
 }
 
-func (s stubLookup) FindUserIDByAPIKey(_ context.Context, _ string) (uuid.UUID, error) {
-	return s.userID, s.err
+func (s *stubLookup) FindUserIDByAPIKey(_ context.Context, _ string) (uuid.UUID, error) {
+	return s.apiKeyUser, s.err
 }
 
-func (s stubLookup) GetOrCreateUserByClerkID(_ context.Context, _ string, _ string) (*models.User, error) {
-	return &models.User{ID: s.userID}, s.err
+func (s *stubLookup) FindUserIDByClerkID(_ context.Context, _ string) (uuid.UUID, error) {
+	s.clerkLookups.Add(1)
+	return s.clerkUser, s.err
 }
 
-func TestAuthMiddleware_MissingKey(t *testing.T) {
+func (s *stubLookup) CreateClerkUser(_ context.Context, _ string, email string) (uuid.UUID, error) {
+	s.creates.Add(1)
+	s.lastEmail = email
+	return s.createdID, s.err
+}
+
+type stubClerk struct {
+	subject  string
+	err      error
+	email    string
+	emailErr error
+}
+
+func (s stubClerk) VerifySession(_ context.Context, _ string) (string, error) {
+	return s.subject, s.err
+}
+
+func (s stubClerk) PrimaryEmail(_ context.Context, _ string) (string, error) {
+	return s.email, s.emailErr
+}
+
+func newAuthRouter(t *testing.T, lookup UserLookup, clerk ClerkVerifier, wantUser uuid.UUID) *gin.Engine {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(AuthMiddleware(stubLookup{userID: uuid.New()}, ""))
-	r.GET("/test", func(c *gin.Context) { c.Status(http.StatusOK) })
-
-	req := httptest.NewRequest(http.MethodGet, "/test", nil)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
-	}
-}
-
-func TestAuthMiddleware_InvalidKey(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	r := gin.New()
-	r.Use(AuthMiddleware(stubLookup{userID: uuid.Nil}, ""))
-	r.GET("/test", func(c *gin.Context) { c.Status(http.StatusOK) })
-
-	req := httptest.NewRequest(http.MethodGet, "/test", nil)
-	req.Header.Set("X-API-Key", "bad-key")
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
-	}
-}
-
-func TestAuthMiddleware_ValidKey(t *testing.T) {
-	expectedID := uuid.New()
-	gin.SetMode(gin.TestMode)
-	r := gin.New()
-	r.Use(AuthMiddleware(stubLookup{userID: expectedID}, ""))
+	r.Use(AuthMiddleware(lookup, clerk))
 	r.GET("/test", func(c *gin.Context) {
-		gotID := AuthenticatedUserID(c.Request.Context())
-		if gotID != expectedID {
-			t.Errorf("AuthenticatedUserID = %v, want %v", gotID, expectedID)
+		if got := AuthenticatedUserID(c.Request.Context()); got != wantUser {
+			t.Errorf("AuthenticatedUserID = %v, want %v", got, wantUser)
 		}
 		c.Status(http.StatusOK)
 	})
+	return r
+}
 
+func do(r http.Handler, headers map[string]string) int {
 	req := httptest.NewRequest(http.MethodGet, "/test", nil)
-	req.Header.Set("X-API-Key", "valid-key")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
+	return rec.Code
+}
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+func TestAuthMiddleware_MissingCredentials(t *testing.T) {
+	r := newAuthRouter(t, &stubLookup{apiKeyUser: uuid.New()}, stubClerk{}, uuid.Nil)
+	if code := do(r, nil); code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", code)
 	}
 }
 
-func TestAuthMiddleware_BearerToken(t *testing.T) {
-	expectedID := uuid.New()
-	gin.SetMode(gin.TestMode)
-	r := gin.New()
-	r.Use(AuthMiddleware(stubLookup{userID: expectedID}, ""))
-	r.GET("/test", func(c *gin.Context) { c.Status(http.StatusOK) })
+func TestAuthMiddleware_APIKey(t *testing.T) {
+	id := uuid.New()
+	r := newAuthRouter(t, &stubLookup{apiKeyUser: id}, nil, id)
+	if code := do(r, map[string]string{"X-API-Key": "tb_valid"}); code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", code)
+	}
+}
 
-	// The Bearer token tests in the old version used to just fall back to API Key if prefixed with Bearer
-	// Now, if it's "Bearer tb_something" we could test that, but currently our middleware expects Clerk JWTs for Bearer.
-	// Actually, the new middleware checks "X-API-Key" and then "Authorization" with "Bearer ".
-	// The new middleware ONLY treats Bearer as Clerk tokens!
-	// So passing "Bearer my-api-key" will fail as invalid JWT if we check it.
-	// We'll skip testing the Clerk JWT here since we don't have a valid mocked JWT, or we can just let it fail.
-	// For now, let's just assert it gets unauthorized if passed a fake Bearer token.
-	req := httptest.NewRequest(http.MethodGet, "/test", nil)
-	req.Header.Set("Authorization", "Bearer fake-jwt")
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+func TestAuthMiddleware_InvalidAPIKeyDoesNotFallBackToBearer(t *testing.T) {
+	r := newAuthRouter(t, &stubLookup{apiKeyUser: uuid.Nil, clerkUser: uuid.New()}, stubClerk{subject: "user_1"}, uuid.Nil)
+	code := do(r, map[string]string{"X-API-Key": "bad", "Authorization": "Bearer good"})
+	if code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", code)
 	}
 }
 
 func TestAuthMiddleware_LookupError(t *testing.T) {
+	r := newAuthRouter(t, &stubLookup{err: context.DeadlineExceeded}, nil, uuid.Nil)
+	if code := do(r, map[string]string{"X-API-Key": "k"}); code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", code)
+	}
+}
+
+func TestAuthMiddleware_BearerWithoutClerkConfigured(t *testing.T) {
+	r := newAuthRouter(t, &stubLookup{}, nil, uuid.Nil)
+	if code := do(r, map[string]string{"Authorization": "Bearer x"}); code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", code)
+	}
+}
+
+func TestAuthMiddleware_BearerInvalidToken(t *testing.T) {
+	r := newAuthRouter(t, &stubLookup{}, stubClerk{err: errors.New("bad sig")}, uuid.Nil)
+	if code := do(r, map[string]string{"Authorization": "Bearer x"}); code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", code)
+	}
+}
+
+func TestAuthMiddleware_BearerExistingUserIsCached(t *testing.T) {
+	id := uuid.New()
+	lookup := &stubLookup{clerkUser: id}
+	r := newAuthRouter(t, lookup, stubClerk{subject: "user_1"}, id)
+	for i := 0; i < 3; i++ {
+		if code := do(r, map[string]string{"Authorization": "Bearer tok"}); code != http.StatusOK {
+			t.Fatalf("request %d status = %d, want 200", i, code)
+		}
+	}
+	if n := lookup.clerkLookups.Load(); n != 1 {
+		t.Fatalf("clerk user DB lookups = %d, want 1 (cached afterwards)", n)
+	}
+	if n := lookup.creates.Load(); n != 0 {
+		t.Fatalf("creates = %d, want 0 for an existing user", n)
+	}
+}
+
+func TestAuthMiddleware_BearerProvisionsNewUser(t *testing.T) {
+	id := uuid.New()
+	lookup := &stubLookup{clerkUser: uuid.Nil, createdID: id}
+	r := newAuthRouter(t, lookup, stubClerk{subject: "user_2", email: "dev@example.com"}, id)
+	if code := do(r, map[string]string{"Authorization": "Bearer tok"}); code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", code)
+	}
+	if lookup.creates.Load() != 1 || lookup.lastEmail != "dev@example.com" {
+		t.Fatalf("creates = %d email = %q, want 1 and dev@example.com", lookup.creates.Load(), lookup.lastEmail)
+	}
+}
+
+func TestAuthMiddleware_BearerEmailFallback(t *testing.T) {
+	id := uuid.New()
+	lookup := &stubLookup{clerkUser: uuid.Nil, createdID: id}
+	r := newAuthRouter(t, lookup, stubClerk{subject: "user_3", emailErr: errors.New("clerk down")}, id)
+	if code := do(r, map[string]string{"Authorization": "Bearer tok"}); code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", code)
+	}
+	if lookup.lastEmail != "user_3@users.testbud.invalid" {
+		t.Fatalf("fallback email = %q", lookup.lastEmail)
+	}
+}
+
+func TestUserRateLimit(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	userA, userB := uuid.New(), uuid.New()
 	r := gin.New()
-	r.Use(AuthMiddleware(stubLookup{err: context.DeadlineExceeded}, ""))
+	r.Use(func(c *gin.Context) {
+		id := userA
+		if c.GetHeader("X-User") == "b" {
+			id = userB
+		}
+		c.Request = c.Request.WithContext(WithUserID(c.Request.Context(), id))
+		c.Next()
+	})
+	r.Use(UserRateLimit(RateLimitConfig{Rate: rate.Every(1e9 * 3600), Burst: 2}))
 	r.GET("/test", func(c *gin.Context) { c.Status(http.StatusOK) })
 
-	req := httptest.NewRequest(http.MethodGet, "/test", nil)
-	req.Header.Set("X-API-Key", "some-key")
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
+	for i, want := range []int{200, 200, 429} {
+		if code := do(r, nil); code != want {
+			t.Fatalf("user A request %d: status = %d, want %d", i, code, want)
+		}
+	}
+	if code := do(r, map[string]string{"X-User": "b"}); code != http.StatusOK {
+		t.Fatalf("user B must have an independent bucket, got %d", code)
 	}
 }

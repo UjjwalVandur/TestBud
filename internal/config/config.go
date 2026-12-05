@@ -17,6 +17,16 @@ const (
 	EnvProduction  = "production"
 )
 
+// Supported values for TARGET_POLICY.
+const (
+	// TargetPolicyStrict: runs may only reach public addresses on hosts the
+	// project has verified ownership of. Required in production.
+	TargetPolicyStrict = "strict"
+	// TargetPolicyPermissive: any http(s) target, including localhost and
+	// private networks, without verification. Local development only.
+	TargetPolicyPermissive = "permissive"
+)
+
 type Config struct {
 	AppEnv         string
 	Port           string
@@ -24,6 +34,12 @@ type Config struct {
 	AutoMigrate    bool
 	CORSOrigins    []string
 	ClerkSecretKey string
+	TargetPolicy   string
+}
+
+// StrictTargets reports whether test targets must be public and verified.
+func (c Config) StrictTargets() bool {
+	return c.TargetPolicy == TargetPolicyStrict
 }
 
 // IsProduction reports whether the app runs with APP_ENV=production.
@@ -68,12 +84,19 @@ func Load(dir string) (Config, error) {
 		return fallback
 	}
 
+	appEnv := strings.ToLower(strings.TrimSpace(get("APP_ENV", EnvDevelopment)))
+	defaultPolicy := TargetPolicyPermissive
+	if appEnv == EnvProduction {
+		defaultPolicy = TargetPolicyStrict
+	}
+
 	cfg := Config{
-		AppEnv:         strings.ToLower(strings.TrimSpace(get("APP_ENV", EnvDevelopment))),
+		AppEnv:         appEnv,
 		Port:           strings.TrimSpace(get("PORT", "8080")),
 		DatabaseURL:    strings.TrimSpace(get("DATABASE_URL", "")),
 		AutoMigrate:    get("AUTO_MIGRATE", "true") == "true",
 		ClerkSecretKey: strings.TrimSpace(get("CLERK_SECRET_KEY", "")),
+		TargetPolicy:   strings.ToLower(strings.TrimSpace(get("TARGET_POLICY", defaultPolicy))),
 	}
 
 	for _, part := range strings.Split(get("CORS_ORIGINS", "http://localhost:3000"), ",") {
@@ -104,6 +127,12 @@ func (c Config) Validate() error {
 		errs = append(errs, fmt.Errorf("PORT must be a number between 1 and 65535 (got %q)", c.Port))
 	}
 
+	switch c.TargetPolicy {
+	case TargetPolicyStrict, TargetPolicyPermissive:
+	default:
+		errs = append(errs, fmt.Errorf("TARGET_POLICY must be %q or %q (got %q)", TargetPolicyStrict, TargetPolicyPermissive, c.TargetPolicy))
+	}
+
 	if c.DatabaseURL == "" {
 		errs = append(errs, errors.New("DATABASE_URL is required"))
 	}
@@ -125,6 +154,9 @@ func (c Config) Validate() error {
 		}
 		if len(c.CORSOrigins) == 0 {
 			errs = append(errs, errors.New("CORS_ORIGINS is required in production"))
+		}
+		if c.TargetPolicy != TargetPolicyStrict {
+			errs = append(errs, errors.New("TARGET_POLICY must be strict in production"))
 		}
 	}
 

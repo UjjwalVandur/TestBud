@@ -29,6 +29,7 @@ type CoverageService struct {
 	schemaRepo   repository.SchemaRepository
 	execRepo     repository.ExecutionRepository
 	coverageRepo *repository.GormCoverageRepository
+	access       Access
 	logger       *slog.Logger
 }
 
@@ -37,19 +38,24 @@ func NewCoverageService(
 	schemaRepo repository.SchemaRepository,
 	execRepo repository.ExecutionRepository,
 	coverageRepo *repository.GormCoverageRepository,
+	ownership OwnershipLookup,
 	logger *slog.Logger,
 ) *CoverageService {
 	return &CoverageService{
 		schemaRepo:   schemaRepo,
 		execRepo:     execRepo,
 		coverageRepo: coverageRepo,
+		access:       NewAccess(ownership),
 		logger:       logger,
 	}
 }
 
 // GetCoverageReport computes a fresh coverage report for the given schema,
 // persists it (upsert), and returns the result.
-func (s *CoverageService) GetCoverageReport(ctx context.Context, schemaID uuid.UUID) (*CoverageReportResult, error) {
+func (s *CoverageService) GetCoverageReport(ctx context.Context, userID, schemaID uuid.UUID) (*CoverageReportResult, error) {
+	if err := s.access.Schema(ctx, userID, schemaID); err != nil {
+		return nil, err
+	}
 	result, err := s.getCoverageResult(ctx, schemaID)
 	if err != nil {
 		return nil, err

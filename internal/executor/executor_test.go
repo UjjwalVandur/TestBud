@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"gorm.io/datatypes"
 
 	"github.com/UjjwalVandur/TestBud/internal/models"
+	"github.com/UjjwalVandur/TestBud/internal/netguard"
 )
 
 // newTestEndpoint creates a minimal Endpoint for tests.
@@ -69,7 +71,7 @@ func TestExecutor_SingleTestCase(t *testing.T) {
 	}
 	tc := newTestCase(endpoint.ID, payload, http.StatusOK, models.CategoryPositive)
 
-	exec := NewExecutor()
+	exec := NewExecutor(netguard.Policy{AllowPrivate: true})
 	result, err := exec.Execute(context.Background(), ExecutionInput{
 		TargetURL:   server.URL,
 		Endpoint:    endpoint,
@@ -107,7 +109,7 @@ func TestExecutor_AuthOmit(t *testing.T) {
 	}
 	tc := newTestCase(endpoint.ID, payload, http.StatusUnauthorized, models.CategorySecurity)
 
-	exec := NewExecutor()
+	exec := NewExecutor(netguard.Policy{AllowPrivate: true})
 	result, err := exec.Execute(context.Background(), ExecutionInput{
 		TargetURL:   server.URL,
 		Endpoint:    endpoint,
@@ -139,7 +141,7 @@ func TestExecutor_AltAuth(t *testing.T) {
 	}
 	tc := newTestCase(endpoint.ID, payload, http.StatusForbidden, models.CategorySecurity)
 
-	exec := NewExecutor()
+	exec := NewExecutor(netguard.Policy{AllowPrivate: true})
 	result, err := exec.Execute(context.Background(), ExecutionInput{
 		TargetURL:      server.URL,
 		Endpoint:       endpoint,
@@ -175,7 +177,7 @@ func TestExecutor_OversizedProbe(t *testing.T) {
 	}
 	tc := newTestCase(endpoint.ID, payload, http.StatusRequestEntityTooLarge, models.CategorySecurity)
 
-	exec := NewExecutor()
+	exec := NewExecutor(netguard.Policy{AllowPrivate: true})
 	result, err := exec.Execute(context.Background(), ExecutionInput{
 		TargetURL: server.URL,
 		Endpoint:  endpoint,
@@ -212,7 +214,7 @@ func TestExecutor_RateLimitProbe(t *testing.T) {
 	}
 	tc := newTestCase(endpoint.ID, payload, http.StatusTooManyRequests, models.CategorySecurity)
 
-	exec := NewExecutor()
+	exec := NewExecutor(netguard.Policy{AllowPrivate: true})
 	result, err := exec.Execute(context.Background(), ExecutionInput{
 		TargetURL: server.URL,
 		Endpoint:  endpoint,
@@ -251,22 +253,17 @@ func TestExecutor_ContextCancellation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 
-	exec := NewExecutor()
-	result, err := exec.Execute(ctx, ExecutionInput{
+	exec := NewExecutor(netguard.Policy{AllowPrivate: true})
+	_, err := exec.Execute(ctx, ExecutionInput{
 		TargetURL: server.URL,
 		Endpoint:  endpoint,
 		TestCase:  tc,
 	})
 
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	// Should fail due to context cancellation → status 0.
-	if result.Passed {
-		t.Error("expected Passed=false for cancelled context")
-	}
-	if result.ActualStatus != 0 {
-		t.Errorf("expected status 0 for network error, got %d", result.ActualStatus)
+	// A cancelled run yields an error (nothing recorded), not a fake status-0
+	// failure that would be attributed to the target API.
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context.DeadlineExceeded", err)
 	}
 }
 
@@ -297,7 +294,7 @@ func TestExecutor_PostWithBody(t *testing.T) {
 	}
 	tc := newTestCase(endpoint.ID, payload, http.StatusCreated, models.CategoryPositive)
 
-	exec := NewExecutor()
+	exec := NewExecutor(netguard.Policy{AllowPrivate: true})
 	result, err := exec.Execute(context.Background(), ExecutionInput{
 		TargetURL: server.URL,
 		Endpoint:  endpoint,
@@ -309,5 +306,22 @@ func TestExecutor_PostWithBody(t *testing.T) {
 	}
 	if !result.Passed {
 		t.Errorf("expected Passed=true (expected 201, got %d)", result.ActualStatus)
+	}
+}
+
+func TestExecute_StrictPolicyRefusesPrivateTarget(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	exec := NewExecutor(netguard.Policy{})
+	_, err := exec.Execute(context.Background(), ExecutionInput{
+		TargetURL: srv.URL,
+		Endpoint:  models.Endpoint{Method: "GET", Path: "/pets"},
+		TestCase:  models.TestCase{ID: uuid.New(), ExpectedStatus: 200},
+	})
+	if err == nil || !netguard.IsBlocked(err) {
+		t.Fatalf("Execute against loopback with strict policy: err = %v, want blocked error", err)
 	}
 }

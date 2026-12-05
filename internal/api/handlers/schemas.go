@@ -2,14 +2,12 @@ package handlers
 
 import (
 	"context"
-	"errors"
 	"io"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
-	"github.com/UjjwalVandur/TestBud/internal/api/middleware"
 	"github.com/UjjwalVandur/TestBud/internal/service"
 )
 
@@ -19,8 +17,8 @@ const maxSchemaUploadBytes = 5 << 20
 type SchemaService interface {
 	UploadSchema(ctx context.Context, input service.UploadSchemaInput) (service.UploadSchemaResult, error)
 	ListSchemas(ctx context.Context, userID uuid.UUID, projectID uuid.UUID) ([]service.SchemaListItem, error)
-	GetSchemaDetail(ctx context.Context, schemaID uuid.UUID) (*service.SchemaDetailResult, error)
-	GetTestCasesByEndpoint(ctx context.Context, endpointID uuid.UUID) ([]service.TestCaseDetail, error)
+	GetSchemaDetail(ctx context.Context, userID, schemaID uuid.UUID) (*service.SchemaDetailResult, error)
+	GetTestCasesByEndpoint(ctx context.Context, userID, endpointID uuid.UUID) ([]service.TestCaseDetail, error)
 }
 
 type SchemaHandler struct {
@@ -33,53 +31,55 @@ func NewSchemaHandler(svc SchemaService) *SchemaHandler {
 
 func (h *SchemaHandler) Upload(c *gin.Context) {
 	if h.service == nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "schema service is not configured"})
+		respondError(c, errNotConfigured)
 		return
 	}
 
 	// Derive the uploader identity from the authenticated user in context,
 	// not from user-supplied form data (DEV-5 security fix).
-	uploadedBy := middleware.AuthenticatedUserID(c.Request.Context())
-	if uploadedBy == uuid.Nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+	uploadedBy, ok := requireUser(c)
+	if !ok {
 		return
 	}
 
+	// Cap the whole multipart body, not just the file part.
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxSchemaUploadBytes+(1<<20))
+
 	projectID, err := uuid.Parse(c.PostForm("project_id"))
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "project_id must be a valid UUID"})
+		respondBadRequest(c, "project_id must be a valid UUID")
 		return
 	}
 	version := c.PostForm("version")
 	if version == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "version is required"})
+		respondBadRequest(c, "version is required")
 		return
 	}
 
 	file, err := c.FormFile("file")
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "file is required"})
+		respondBadRequest(c, "file is required (max 5MB)")
 		return
 	}
 	if file.Size > maxSchemaUploadBytes {
-		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "schema file exceeds 5MB limit"})
+		c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, errorBody{Error: "schema file exceeds 5MB limit", Code: "file_too_large"})
 		return
 	}
 
 	opened, err := file.Open()
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "open uploaded file"})
+		respondBadRequest(c, "could not open uploaded file")
 		return
 	}
 	defer opened.Close()
 
 	raw, err := io.ReadAll(io.LimitReader(opened, maxSchemaUploadBytes+1))
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "read uploaded file"})
+		respondBadRequest(c, "could not read uploaded file")
 		return
 	}
 	if len(raw) > maxSchemaUploadBytes {
-		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "schema file exceeds 5MB limit"})
+		c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, errorBody{Error: "schema file exceeds 5MB limit", Code: "file_too_large"})
 		return
 	}
 
@@ -90,7 +90,7 @@ func (h *SchemaHandler) Upload(c *gin.Context) {
 		RawBytes:   raw,
 	})
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 
@@ -103,13 +103,12 @@ func (h *SchemaHandler) Upload(c *gin.Context) {
 //	GET /api/schemas
 func (h *SchemaHandler) List(c *gin.Context) {
 	if h.service == nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "schema service is not configured"})
+		respondError(c, errNotConfigured)
 		return
 	}
 
-	userID := middleware.AuthenticatedUserID(c.Request.Context())
-	if userID == uuid.Nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+	userID, ok := requireUser(c)
+	if !ok {
 		return
 	}
 
@@ -117,7 +116,7 @@ func (h *SchemaHandler) List(c *gin.Context) {
 	if pidStr := c.Query("project_id"); pidStr != "" {
 		parsed, err := uuid.Parse(pidStr)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "project_id must be a valid UUID"})
+			respondBadRequest(c, "project_id must be a valid UUID")
 			return
 		}
 		projectID = parsed
@@ -125,7 +124,7 @@ func (h *SchemaHandler) List(c *gin.Context) {
 
 	items, err := h.service.ListSchemas(c.Request.Context(), userID, projectID)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 
@@ -137,23 +136,22 @@ func (h *SchemaHandler) List(c *gin.Context) {
 //	GET /api/schemas/:id
 func (h *SchemaHandler) GetByID(c *gin.Context) {
 	if h.service == nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "schema service is not configured"})
+		respondError(c, errNotConfigured)
 		return
 	}
 
-	schemaID, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "id must be a valid UUID"})
+	userID, ok := requireUser(c)
+	if !ok {
+		return
+	}
+	schemaID, ok := uuidParam(c, "id")
+	if !ok {
 		return
 	}
 
-	result, err := h.service.GetSchemaDetail(c.Request.Context(), schemaID)
+	result, err := h.service.GetSchemaDetail(c.Request.Context(), userID, schemaID)
 	if err != nil {
-		if errors.Is(err, service.ErrSchemaNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "schema not found"})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 
@@ -165,19 +163,22 @@ func (h *SchemaHandler) GetByID(c *gin.Context) {
 //	GET /api/endpoints/:endpoint_id/testcases
 func (h *SchemaHandler) GetTestCases(c *gin.Context) {
 	if h.service == nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "schema service is not configured"})
+		respondError(c, errNotConfigured)
 		return
 	}
 
-	endpointID, err := uuid.Parse(c.Param("endpoint_id"))
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "endpoint_id must be a valid UUID"})
+	userID, ok := requireUser(c)
+	if !ok {
+		return
+	}
+	endpointID, ok := uuidParam(c, "endpoint_id")
+	if !ok {
 		return
 	}
 
-	result, err := h.service.GetTestCasesByEndpoint(c.Request.Context(), endpointID)
+	result, err := h.service.GetTestCasesByEndpoint(c.Request.Context(), userID, endpointID)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 
