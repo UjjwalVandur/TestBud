@@ -72,11 +72,10 @@ func (e *Endpoint) BeforeCreate(_ *gorm.DB) error {
 type TestCaseCategory string
 
 const (
-	CategoryPositive   TestCaseCategory = "positive"
-	CategoryNegative   TestCaseCategory = "negative"
-	CategoryBoundary   TestCaseCategory = "boundary"
-	CategorySecurity   TestCaseCategory = "security"
-	CategoryAIEnhanced TestCaseCategory = "ai_enhanced"
+	CategoryPositive TestCaseCategory = "positive"
+	CategoryNegative TestCaseCategory = "negative"
+	CategoryBoundary TestCaseCategory = "boundary"
+	CategorySecurity TestCaseCategory = "security"
 )
 
 type TestCase struct {

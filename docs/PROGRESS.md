@@ -25,3 +25,16 @@
 | Week 6: Dashboard APIs + Frontend | done | 2026-07-23 |
 | Week 7: CI/CD Automation | done | 2026-07-30 |
 | Week 8: Polish + Demo | done | 2026-07-31 |
+
+## Production-readiness roadmap
+
+Plan: phases 0–5 (foundation → security & tenancy → deterministic generator → frontend rebuild → async execution → observability). Branching: `main` ← `release` ← `feature/phase-N-*`.
+
+| Phase | Status | Date / Branch |
+|---|---|---|
+| Phase 0: Foundation & cleanup (CI, lint, config validation, prod seed guard, AI removal, docs) | done | 2026-12-05 / feature/phase-0-foundation |
+| Phase 1: Security, tenancy & data model | todo | |
+| Phase 2: Deterministic generation engine overhaul | todo | |
+| Phase 3: Frontend rebuild (landing page, design system, app shell) | todo | |
+| Phase 4: Async execution engine | todo | |
+| Phase 5: Observability & operations | todo | |

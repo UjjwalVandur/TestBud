@@ -10,7 +10,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/UjjwalVandur/TestBud/internal/aigenerator"
 	"github.com/UjjwalVandur/TestBud/internal/api"
 	"github.com/UjjwalVandur/TestBud/internal/config"
 	"github.com/UjjwalVandur/TestBud/internal/database"
@@ -41,21 +40,7 @@ func main() {
 	execRepo := repository.NewGormExecutionRepository(db)
 	coverageRepo := repository.NewGormCoverageRepository(db)
 
-	ruleGen := generator.NewGenerator()
-	var testGen service.TestCaseGenerator = ruleGen
-
-	if cfg.BedrockRegion != "" && cfg.BedrockModelID != "" {
-		aiGen, err := aigenerator.New(cfg.BedrockRegion, cfg.BedrockModelID, aigenerator.WithLogger(logger))
-		if err != nil {
-			logger.Warn("ai generator init failed, using rule-based only", "error", err)
-		} else {
-			testGen = generator.NewCompositeGenerator(ruleGen, aiGen, logger)
-			logger.Info("ai-powered test case generation enabled (AWS Bedrock / Gemma 4)", 
-				"region", cfg.BedrockRegion,
-				"model_id", cfg.BedrockModelID,
-			)
-		}
-	}
+	testGen := generator.NewGenerator()
 
 	schemaService := service.NewSchemaService(parser.NewParser(), schemaRepo, testGen)
 	executionService := service.NewExecutionService(schemaRepo, execRepo, executor.NewExecutor(), logger)

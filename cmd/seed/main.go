@@ -18,8 +18,8 @@ import (
 )
 
 const (
-	demoEmail    = "demo@testbud.local"
-	demoAPIKey   = "testbud-demo-key-2026"
+	demoEmail  = "demo@testbud.local"
+	demoAPIKey = "testbud-demo-key-2026"
 )
 
 func main() {
@@ -28,6 +28,12 @@ func main() {
 	cfg, err := config.Load(".")
 	if err != nil {
 		logger.Error("load config", "error", err)
+		os.Exit(1)
+	}
+
+	// The demo user has a publicly documented API key; never create it in production.
+	if cfg.IsProduction() {
+		logger.Error("refusing to seed demo user: APP_ENV=production")
 		os.Exit(1)
 	}
 
@@ -50,7 +56,7 @@ func main() {
 		Email:     demoEmail,
 		ClerkID:   "demo_clerk_id",
 		CreatedAt: time.Now().UTC(),
-		APIKey:       demoAPIKey,
+		APIKey:    demoAPIKey,
 	}
 
 	if err := db.Create(&user).Error; err != nil {

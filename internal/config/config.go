@@ -1,10 +1,20 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+)
+
+// Supported values for APP_ENV.
+const (
+	EnvDevelopment = "development"
+	EnvTest        = "test"
+	EnvProduction  = "production"
 )
 
 type Config struct {
@@ -13,64 +23,113 @@ type Config struct {
 	DatabaseURL    string
 	AutoMigrate    bool
 	CORSOrigins    []string
-	BedrockRegion  string
-	BedrockModelID string
 	ClerkSecretKey string
 }
 
-func getEnv(key, fallback string) string {
-	if value, exists := os.LookupEnv(key); exists {
-		return value
-	}
-	return fallback
+// IsProduction reports whether the app runs with APP_ENV=production.
+func (c Config) IsProduction() bool {
+	return c.AppEnv == EnvProduction
 }
 
-func parseEnvFile(path string) {
-	data, err := os.ReadFile(filepath.Join(path, ".env"))
+// readEnvFile parses an optional .env file in dir into a map. It never mutates
+// the process environment, so tests and multiple Load calls stay isolated.
+func readEnvFile(dir string) map[string]string {
+	vals := map[string]string{}
+	data, err := os.ReadFile(filepath.Join(dir, ".env"))
 	if err != nil {
-		return
+		return vals
 	}
 	for _, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		parts := strings.SplitN(line, "=", 2)
-		if len(parts) == 2 {
-			if _, exists := os.LookupEnv(parts[0]); !exists {
-				// Remove quotes if present
-				val := strings.Trim(parts[1], `"'`)
-				os.Setenv(parts[0], val)
-			}
+		key, val, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
 		}
+		vals[strings.TrimSpace(key)] = strings.Trim(strings.TrimSpace(val), `"'`)
 	}
+	return vals
 }
 
-func Load(path string) (Config, error) {
-	parseEnvFile(path)
-
-	cfg := Config{
-		AppEnv:         getEnv("APP_ENV", "development"),
-		Port:           getEnv("PORT", "8080"),
-		DatabaseURL:    os.Getenv("DATABASE_URL"),
-		AutoMigrate:    getEnv("AUTO_MIGRATE", "true") == "true",
-		BedrockRegion:  os.Getenv("AWS_BEDROCK_REGION"),
-		BedrockModelID: os.Getenv("AWS_BEDROCK_MODEL_ID"),
-		ClerkSecretKey: os.Getenv("CLERK_SECRET_KEY"),
+// Load reads configuration from the process environment, falling back to an
+// optional .env file in dir, then to defaults. Real environment variables
+// always take precedence over the .env file. The result is validated.
+func Load(dir string) (Config, error) {
+	fileVals := readEnvFile(dir)
+	get := func(key, fallback string) string {
+		if v, ok := os.LookupEnv(key); ok {
+			return v
+		}
+		if v, ok := fileVals[key]; ok {
+			return v
+		}
+		return fallback
 	}
 
-	cors := getEnv("CORS_ORIGINS", "http://localhost:3000")
-	if cors != "" {
-		for _, part := range strings.Split(cors, ",") {
-			part = strings.TrimSpace(part)
-			if part != "" {
-				cfg.CORSOrigins = append(cfg.CORSOrigins, part)
-			}
+	cfg := Config{
+		AppEnv:         strings.ToLower(strings.TrimSpace(get("APP_ENV", EnvDevelopment))),
+		Port:           strings.TrimSpace(get("PORT", "8080")),
+		DatabaseURL:    strings.TrimSpace(get("DATABASE_URL", "")),
+		AutoMigrate:    get("AUTO_MIGRATE", "true") == "true",
+		ClerkSecretKey: strings.TrimSpace(get("CLERK_SECRET_KEY", "")),
+	}
+
+	for _, part := range strings.Split(get("CORS_ORIGINS", "http://localhost:3000"), ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			cfg.CORSOrigins = append(cfg.CORSOrigins, part)
 		}
 	}
 
-	if cfg.DatabaseURL == "" {
-		return Config{}, fmt.Errorf("DATABASE_URL is required")
+	if err := cfg.Validate(); err != nil {
+		return Config{}, err
 	}
 	return cfg, nil
+}
+
+// Validate checks the configuration and returns all problems at once.
+// Production gets stricter rules so a misconfigured deploy fails fast at boot
+// instead of silently running with auth disabled or permissive CORS.
+func (c Config) Validate() error {
+	var errs []error
+
+	switch c.AppEnv {
+	case EnvDevelopment, EnvTest, EnvProduction:
+	default:
+		errs = append(errs, fmt.Errorf("APP_ENV must be one of %q, %q, %q (got %q)", EnvDevelopment, EnvTest, EnvProduction, c.AppEnv))
+	}
+
+	if port, err := strconv.Atoi(c.Port); err != nil || port < 1 || port > 65535 {
+		errs = append(errs, fmt.Errorf("PORT must be a number between 1 and 65535 (got %q)", c.Port))
+	}
+
+	if c.DatabaseURL == "" {
+		errs = append(errs, errors.New("DATABASE_URL is required"))
+	}
+
+	for _, origin := range c.CORSOrigins {
+		u, err := url.Parse(origin)
+		if err != nil || u.Scheme == "" || u.Host == "" {
+			errs = append(errs, fmt.Errorf("CORS_ORIGINS entry %q is not a valid origin", origin))
+			continue
+		}
+		if c.IsProduction() && u.Scheme != "https" {
+			errs = append(errs, fmt.Errorf("CORS_ORIGINS entry %q must use https in production", origin))
+		}
+	}
+
+	if c.IsProduction() {
+		if c.ClerkSecretKey == "" {
+			errs = append(errs, errors.New("CLERK_SECRET_KEY is required in production"))
+		}
+		if len(c.CORSOrigins) == 0 {
+			errs = append(errs, errors.New("CORS_ORIGINS is required in production"))
+		}
+	}
+
+	if len(errs) > 0 {
+		return fmt.Errorf("invalid configuration: %w", errors.Join(errs...))
+	}
+	return nil
 }
