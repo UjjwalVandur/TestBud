@@ -46,8 +46,7 @@ export function RunDialog({ schemaId, projectId }: { schemaId: string; projectId
       },
       {
         onSuccess: (res) => {
-          const extra = res.skipped ? ` · ${res.skipped} skipped` : "";
-          toast.success(`Run ${res.status}: ${res.passed}/${res.total} passed${extra}`);
+          toast.success(`Run queued · ${res.planned_total} tests`);
           setOpen(false);
           setPendingTarget(null);
           router.push(`/schemas/${schemaId}/runs/${res.run_id}`);
@@ -148,7 +147,7 @@ export function RunDialog({ schemaId, projectId }: { schemaId: string; projectId
               </Button>
               <Button type="submit" disabled={start.isPending || !targetUrl}>
                 {start.isPending ? <LoaderIcon className="animate-spin" /> : <PlayIcon />}
-                {start.isPending ? "Running…" : "Start run"}
+                {start.isPending ? "Starting…" : "Start run"}
               </Button>
             </DialogFooter>
           </form>

@@ -1,4 +1,4 @@
-import { CheckIcon, CircleDashedIcon, LoaderIcon, XIcon } from "lucide-react";
+import { BanIcon, CheckIcon, CircleDashedIcon, ClockIcon, LoaderIcon, XIcon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 
@@ -63,6 +63,8 @@ export function RunStatusBadge({ status }: { status: string }) {
     completed: { label: "Completed", className: "text-success bg-success/10", icon: <CheckIcon /> },
     failed: { label: "Failed", className: "text-destructive bg-destructive/10", icon: <XIcon /> },
     running: { label: "Running", className: "text-primary bg-primary/10", icon: <LoaderIcon className="animate-spin" /> },
+    queued: { label: "Queued", className: "text-muted-foreground bg-muted", icon: <ClockIcon /> },
+    cancelled: { label: "Cancelled", className: "text-muted-foreground bg-muted", icon: <BanIcon /> },
   };
   const s = styles[status] ?? { label: status, className: "bg-muted text-muted-foreground", icon: <CircleDashedIcon /> };
   return (
