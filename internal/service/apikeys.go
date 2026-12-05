@@ -106,7 +106,11 @@ func toAPIKeyItem(k models.APIKey) APIKeyItem {
 	return item
 }
 
+// apiTimeFormat is RFC 3339 with millisecond precision, so clients can show
+// accurate durations for sub-second runs.
+const apiTimeFormat = "2006-01-02T15:04:05.000Z07:00"
+
 // formatTime renders timestamps consistently across all API responses.
 func formatTime(t time.Time) string {
-	return t.UTC().Format(time.RFC3339)
+	return t.UTC().Format(apiTimeFormat)
 }
