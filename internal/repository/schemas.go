@@ -53,11 +53,14 @@ func (r *GormSchemaRepository) CreateSchema(ctx context.Context, schema *models.
 }
 
 // FindByProjectAndHash returns the existing schema for the given project and
-// hash, or nil if none exists. Used for dedup on re-upload (DEV-2).
+// hash, or nil if none exists. Used for dedup on re-upload (DEV-2). When the
+// same document was uploaded under several generator versions, the one from
+// the newest generator (then the most recent upload) is returned.
 func (r *GormSchemaRepository) FindByProjectAndHash(ctx context.Context, projectID uuid.UUID, schemaHash string) (*models.Schema, error) {
 	var schema models.Schema
 	err := r.db.WithContext(ctx).
 		Where("project_id = ? AND schema_hash = ?", projectID, schemaHash).
+		Order("generator_version DESC, uploaded_at DESC").
 		First(&schema).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil

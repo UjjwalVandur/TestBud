@@ -72,6 +72,7 @@ func main() {
 		ExecRepo:   execRepo,
 		RunRepo:    runRepo,
 		Ownership:  projectRepo,
+		Variables:  projectRepo,
 		Executor:   executor.NewExecutor(netPolicy),
 		NetPolicy:  netPolicy,
 		Targets:    targetVerifier,

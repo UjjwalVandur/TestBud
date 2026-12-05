@@ -376,3 +376,80 @@ func TestTargets_UniquePerProjectAndVerify(t *testing.T) {
 		t.Fatal("target must not be found through another project")
 	}
 }
+
+func TestGeneratorV2Columns_RoundTrip(t *testing.T) {
+	db := newMigratedDB(t)
+	ctx := context.Background()
+	user := seedUser(t, db)
+	projectID, schemaID, endpointID := seedSchema(t, db, user)
+
+	projects := repository.NewGormProjectRepository(db)
+	if vars, err := projects.ProjectVariables(ctx, projectID); err != nil || len(vars) != 0 {
+		t.Fatalf("default variables = %v, %v; want empty", vars, err)
+	}
+	if err := projects.UpdateProjectVariables(ctx, projectID, map[string]string{"petId": "42"}); err != nil {
+		t.Fatal(err)
+	}
+	if vars, _ := projects.ProjectVariables(ctx, projectID); vars["petId"] != "42" {
+		t.Fatalf("variables = %v", vars)
+	}
+
+	var version []int
+	db.Raw(`SELECT generator_version FROM schemas WHERE id = ?`, schemaID).Scan(&version)
+	if len(version) != 1 || version[0] != 1 {
+		t.Fatalf("generator_version default = %v, want 1 (schemas created without it count as v1)", version)
+	}
+
+	tc := models.TestCase{
+		EndpointID: endpointID, Category: models.CategoryNegative, RuleID: "NEG-MISSING-FIELD",
+		Name: "Missing required body field `name`", CaseKey: "0123456789abcdef01234567",
+		PayloadJSON: []byte(`{}`), ExpectationJSON: []byte(`{"status_classes":[4]}`), ExpectedStatus: 400,
+	}
+	if err := db.Create(&tc).Error; err != nil {
+		t.Fatal(err)
+	}
+	run := &models.Run{SchemaID: schemaID, TriggeredBy: user, TargetURL: "https://a.example.com", Status: models.RunStatusRunning}
+	runs := repository.NewGormRunRepository(db)
+	if err := runs.CreateRun(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	exec := models.Execution{RunID: &run.ID, TestCaseID: tc.ID, ActualStatus: 500,
+		FailureReasons: []byte(`["expected status 4xx, got 500"]`), ResponseSnippet: "boom"}
+	if err := repository.NewGormExecutionRepository(db).CreateExecution(ctx, &exec); err != nil {
+		t.Fatal(err)
+	}
+	run.Status, run.Skipped = models.RunStatusCompleted, 2
+	if err := runs.FinishRun(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := repository.NewGormExecutionRepository(db).GetExecutionsByRunID(ctx, run.ID)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("executions = %v, %v", got, err)
+	}
+	if got[0].ResponseSnippet != "boom" || !strings.Contains(string(got[0].FailureReasons), "got 500") ||
+		got[0].TestCase.RuleID != "NEG-MISSING-FIELD" || !strings.Contains(string(got[0].TestCase.ExpectationJSON), "status_classes") {
+		t.Fatalf("round trip lost v2 fields: %+v", got[0])
+	}
+	if r, _ := runs.FindRunByID(ctx, run.ID); r.Skipped != 2 {
+		t.Fatalf("run skipped = %d, want 2", r.Skipped)
+	}
+}
+
+func TestFindByProjectAndHash_PrefersNewestGenerator(t *testing.T) {
+	db := newMigratedDB(t)
+	ctx := context.Background()
+	user := seedUser(t, db)
+	projectID, oldSchema, _ := seedSchema(t, db, user) // generator_version defaults to 1, hash "h"
+
+	newer := models.Schema{ProjectID: projectID, Version: "2", RawBytes: []byte("x"), SchemaHash: "h",
+		OpenAPIVersion: "3.0.3", UploadedBy: user, GeneratorVersion: 2}
+	repo := repository.NewGormSchemaRepository(db)
+	if err := repo.CreateSchema(ctx, &newer, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.FindByProjectAndHash(ctx, projectID, "h")
+	if err != nil || got == nil || got.ID != newer.ID || got.ID == oldSchema {
+		t.Fatalf("FindByProjectAndHash = %+v, %v; want the generator v2 schema", got, err)
+	}
+}

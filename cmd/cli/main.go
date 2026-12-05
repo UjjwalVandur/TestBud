@@ -22,6 +22,7 @@ import (
 	neturl "net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 )
@@ -51,13 +52,45 @@ type executeResult struct {
 }
 
 type executionItem struct {
-	ExecutionID    string `json:"execution_id"`
-	Category       string `json:"category"`
-	ExpectedStatus int    `json:"expected_status"`
-	ActualStatus   int    `json:"actual_status"`
-	ResponseMs     int64  `json:"response_ms"`
-	Passed         bool   `json:"passed"`
-	RanAt          string `json:"ran_at"`
+	ExecutionID    string   `json:"execution_id"`
+	Category       string   `json:"category"`
+	RuleID         string   `json:"rule_id"`
+	Name           string   `json:"name"`
+	Expected       string   `json:"expected"`
+	ExpectedStatus int      `json:"expected_status"`
+	ActualStatus   int      `json:"actual_status"`
+	ResponseMs     int64    `json:"response_ms"`
+	Passed         bool     `json:"passed"`
+	RanAt          string   `json:"ran_at"`
+	FailureReasons []string `json:"failure_reasons"`
+}
+
+// label is the case's human-readable name (older servers only send a category).
+func (e executionItem) label() string {
+	if e.Name != "" {
+		return e.Category + ": " + e.Name
+	}
+	return e.Category
+}
+
+// expected renders accepted statuses (older servers only send one code).
+func (e executionItem) expected() string {
+	if e.Expected != "" {
+		return e.Expected
+	}
+	return strconv.Itoa(e.ExpectedStatus)
+}
+
+// reason is the first failure reason, shortened for terminal output.
+func (e executionItem) reason() string {
+	if len(e.FailureReasons) == 0 {
+		return ""
+	}
+	r := e.FailureReasons[0]
+	if len(r) > 90 {
+		r = r[:87] + "..."
+	}
+	return r
 }
 
 type executionSummary struct {
@@ -314,11 +347,11 @@ func printResults(w io.Writer, cfg config, upload *uploadResult, details *execut
 	if len(failures) > 0 {
 		fmt.Fprintf(w, "\nFailed Tests (%d):\n", len(failures))
 		tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(tw, "  CATEGORY\tEXPECTED\tACTUAL\tRESPONSE\tTIME")
-		fmt.Fprintln(tw, "  --------\t--------\t------\t--------\t----")
+		fmt.Fprintln(tw, "  TEST\tEXPECTED\tACTUAL\tTIME\tREASON")
+		fmt.Fprintln(tw, "  ----\t--------\t------\t----\t------")
 		for _, f := range failures {
-			fmt.Fprintf(tw, "  %s\t%d\t%d\t%dms\t%s\n",
-				f.Category, f.ExpectedStatus, f.ActualStatus, f.ResponseMs, f.RanAt)
+			fmt.Fprintf(tw, "  %s\t%s\t%d\t%dms\t%s\n",
+				f.label(), f.expected(), f.ActualStatus, f.ResponseMs, f.reason())
 		}
 		tw.Flush()
 	}

@@ -13,6 +13,7 @@ import (
 // is reported as owned by `owner` (uuid.Nil = resource does not exist).
 type fakeProjects struct {
 	owner       uuid.UUID
+	variables   map[string]string
 	err         error
 	schemaCount int64
 	projects    []models.Project
@@ -52,6 +53,18 @@ func (f *fakeProjects) CountProjectsByOwner(_ context.Context, _ uuid.UUID) (int
 
 func (f *fakeProjects) CountSchemasInProject(_ context.Context, _ uuid.UUID) (int64, error) {
 	return f.schemaCount, f.err
+}
+
+func (f *fakeProjects) UpdateProjectVariables(_ context.Context, _ uuid.UUID, vars map[string]string) error {
+	f.variables = vars
+	return f.err
+}
+
+func (f *fakeProjects) ProjectVariables(context.Context, uuid.UUID) (map[string]string, error) {
+	if f.variables == nil {
+		return map[string]string{}, f.err
+	}
+	return f.variables, f.err
 }
 
 func (f *fakeProjects) ProjectOwner(context.Context, uuid.UUID) (uuid.UUID, error) {

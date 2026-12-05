@@ -17,6 +17,7 @@ type ProjectService interface {
 	CreateProject(ctx context.Context, userID uuid.UUID, name string) (service.ProjectItem, error)
 	ListProjects(ctx context.Context, userID uuid.UUID) ([]service.ProjectItem, error)
 	GetProject(ctx context.Context, userID, projectID uuid.UUID) (service.ProjectItem, error)
+	SetVariables(ctx context.Context, userID, projectID uuid.UUID, vars map[string]string) (service.ProjectItem, error)
 }
 
 // TargetService is the interface the target-domain handler uses.
@@ -89,6 +90,35 @@ func (h *ProjectHandler) Get(c *gin.Context) {
 		return
 	}
 	project, err := h.projects.GetProject(c.Request.Context(), userID, projectID)
+	if err != nil {
+		respondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, project)
+}
+
+type setVariablesRequest struct {
+	Variables map[string]string `json:"variables"`
+}
+
+// SetVariables replaces the project's variables, which fill generated
+// path/query/header parameters with real values (e.g. an existing petId).
+//
+//	PUT /api/projects/:id/variables {"variables": {"petId": "42"}}
+func (h *ProjectHandler) SetVariables(c *gin.Context) {
+	userID, ok := requireUser(c)
+	if !ok {
+		return
+	}
+	projectID, ok := uuidParam(c, "id")
+	if !ok {
+		return
+	}
+	var req setVariablesRequest
+	if !bindJSON(c, &req) {
+		return
+	}
+	project, err := h.projects.SetVariables(c.Request.Context(), userID, projectID, req.Variables)
 	if err != nil {
 		respondError(c, err)
 		return

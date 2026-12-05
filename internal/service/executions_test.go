@@ -26,7 +26,10 @@ type fakeExecSchemaRepo struct {
 	schema    *models.Schema // returned by FindByID
 }
 
-func (f *fakeExecSchemaRepo) FindByID(_ context.Context, _ uuid.UUID) (*models.Schema, error) {
+func (f *fakeExecSchemaRepo) FindByID(_ context.Context, id uuid.UUID) (*models.Schema, error) {
+	if f.schema == nil && f.err == nil {
+		return &models.Schema{ID: id, ProjectID: uuid.New()}, nil
+	}
 	return f.schema, f.err
 }
 
@@ -144,6 +147,7 @@ func newExecSvc(schemaRepo repository.SchemaRepository, execRepo repository.Exec
 type fakeTestExecutor struct {
 	result     models.Execution
 	err        error
+	lastVars   atomic.Value // map[string]string
 	callCount  atomic.Int32
 	maxConcurr atomic.Int32
 	active     atomic.Int32
@@ -151,6 +155,9 @@ type fakeTestExecutor struct {
 
 func (f *fakeTestExecutor) Execute(_ context.Context, input executor.ExecutionInput) (models.Execution, error) {
 	f.callCount.Add(1)
+	if input.Variables != nil {
+		f.lastVars.Store(input.Variables)
+	}
 	curr := f.active.Add(1)
 	// Track peak concurrency.
 	for {
@@ -427,6 +434,7 @@ func oneEndpoint(n int) *fakeExecSchemaRepo {
 
 type svcOpts struct {
 	ownership OwnershipLookup
+	variables VariablesLookup
 	runs      *fakeRunRepo
 	exec      TestExecutor
 	policy    netguard.Policy
@@ -457,7 +465,7 @@ func buildExecSvc(o svcOpts) *ExecutionService {
 		limits = *o.limits
 	}
 	return NewExecutionService(ExecutionServiceDeps{
-		SchemaRepo: o.schema, ExecRepo: o.execRepo, RunRepo: o.runs, Ownership: o.ownership,
+		SchemaRepo: o.schema, ExecRepo: o.execRepo, RunRepo: o.runs, Ownership: o.ownership, Variables: o.variables,
 		Executor: o.exec, NetPolicy: o.policy, Targets: o.targets, Limits: limits, Logger: slog.Default(),
 	})
 }
@@ -610,5 +618,64 @@ func TestExecutionService_ListRuns(t *testing.T) {
 	}
 	if _, err := buildExecSvc(svcOpts{runs: runs, ownership: ownedBy(uuid.New())}).ListRuns(context.Background(), testUser, uuid.New()); kindOf(err) != KindNotFound {
 		t.Fatalf("other tenant: err = %v, want not found", err)
+	}
+}
+
+func TestExecutionService_MergesProjectAndRunVariables(t *testing.T) {
+	exec := &fakeTestExecutor{result: models.Execution{ActualStatus: 200, Passed: true}}
+	projects := ownedBy(testUser)
+	projects.variables = map[string]string{"petId": "1", "orgId": "acme"}
+	svc := buildExecSvc(svcOpts{exec: exec, variables: projects, policy: netguard.Policy{AllowPrivate: true}})
+
+	in := execInput("http://localhost:8080")
+	in.Variables = map[string]string{"petId": "42"}
+	if _, err := svc.ExecuteSchemaTests(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := exec.lastVars.Load().(map[string]string)
+	if got["petId"] != "42" || got["orgId"] != "acme" {
+		t.Fatalf("variables = %v, want run override of petId and project orgId", got)
+	}
+
+	in.Variables = map[string]string{"bad name!": "x"}
+	if _, err := svc.ExecuteSchemaTests(context.Background(), in); kindOf(err) != KindInvalid {
+		t.Fatalf("invalid variable name: err = %v, want invalid", err)
+	}
+}
+
+type skippingExecutor struct{}
+
+func (skippingExecutor) Execute(context.Context, executor.ExecutionInput) (models.Execution, error) {
+	return models.Execution{}, executor.ErrSkipped
+}
+
+func TestExecutionService_CountsSkippedCases(t *testing.T) {
+	runs := &fakeRunRepo{}
+	execRepo := &fakeExecRepo{}
+	res, err := buildExecSvc(svcOpts{runs: runs, execRepo: execRepo, exec: skippingExecutor{}, policy: netguard.Policy{AllowPrivate: true}}).
+		ExecuteSchemaTests(context.Background(), execInput("http://localhost:8080"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Skipped != 3 || res.Total != 0 || len(execRepo.executions) != 0 || runs.finished[0].Skipped != 3 {
+		t.Fatalf("result = %+v, run = %+v; skipped cases are counted, not recorded", res, runs.finished[0])
+	}
+}
+
+func TestExecutionService_ListExecutionsExposesFailureDetails(t *testing.T) {
+	execRepo := &fakeExecRepo{executions: []*models.Execution{{
+		ID: uuid.New(), Passed: false, ActualStatus: 500,
+		FailureReasons:  []byte(`["expected status 4xx, got 500"]`),
+		ResponseSnippet: "boom",
+		TestCase: models.TestCase{ID: uuid.New(), RuleID: "NEG-MISSING-FIELD", Name: "Missing field",
+			ExpectationJSON: []byte(`{"status_classes":[4]}`), ExpectedStatus: 400},
+	}}}
+	res, err := buildExecSvc(svcOpts{execRepo: execRepo}).ListExecutions(context.Background(), testUser, uuid.New(), uuid.Nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := res.Executions[0]
+	if item.Expected != "4xx" || item.Name != "Missing field" || len(item.FailureReasons) != 1 || item.ResponseSnippet != "boom" {
+		t.Fatalf("item = %+v", item)
 	}
 }

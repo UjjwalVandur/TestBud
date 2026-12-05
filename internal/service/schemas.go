@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/datatypes"
 
+	"github.com/UjjwalVandur/TestBud/internal/generator"
 	"github.com/UjjwalVandur/TestBud/internal/models"
 	"github.com/UjjwalVandur/TestBud/internal/parser"
 	"github.com/UjjwalVandur/TestBud/internal/repository"
@@ -20,6 +21,9 @@ type SchemaParser interface {
 
 type TestCaseGenerator interface {
 	Generate(ctx context.Context, endpoint models.Endpoint) ([]models.TestCase, error)
+	// Version identifies the generation algorithm; stored test cases from a
+	// different version are regenerated rather than reused.
+	Version() int
 }
 
 type SchemaService struct {
@@ -93,7 +97,9 @@ func (s *SchemaService) UploadSchema(ctx context.Context, input UploadSchemaInpu
 	if err != nil {
 		return UploadSchemaResult{}, fmt.Errorf("dedup check: %w", err)
 	}
-	if existing != nil {
+	// Identical re-uploads are reused only if their tests came from the
+	// current generator; otherwise the upload regenerates them.
+	if existing != nil && existing.GeneratorVersion == s.generator.Version() {
 		return UploadSchemaResult{
 			SchemaID:       existing.ID,
 			SchemaHash:     existing.SchemaHash,
@@ -111,12 +117,13 @@ func (s *SchemaService) UploadSchema(ctx context.Context, input UploadSchemaInpu
 	}
 
 	schema := &models.Schema{
-		ProjectID:      input.ProjectID,
-		Version:        input.Version,
-		RawBytes:       input.RawBytes,
-		SchemaHash:     parsed.SchemaHash,
-		OpenAPIVersion: parsed.OpenAPIVersion,
-		UploadedBy:     input.UploadedBy,
+		ProjectID:        input.ProjectID,
+		Version:          input.Version,
+		RawBytes:         input.RawBytes,
+		SchemaHash:       parsed.SchemaHash,
+		OpenAPIVersion:   parsed.OpenAPIVersion,
+		UploadedBy:       input.UploadedBy,
+		GeneratorVersion: s.generator.Version(),
 	}
 	endpoints, err := toModelEndpoints(parsed.Endpoints)
 	if err != nil {
@@ -131,7 +138,7 @@ func (s *SchemaService) UploadSchema(ctx context.Context, input UploadSchemaInpu
 
 	prevEndpoints := make(map[string]uuid.UUID)
 	prevEndpointsByRoute := make(map[string]models.Endpoint) // Week 5: for auth-change detection
-	if prevSchema != nil {
+	if prevSchema != nil && prevSchema.GeneratorVersion == s.generator.Version() {
 		for _, ep := range prevSchema.Endpoints {
 			key := fmt.Sprintf("%s:%s:%s", ep.Method, ep.Path, ep.EndpointHash)
 			prevEndpoints[key] = ep.ID
@@ -151,12 +158,7 @@ func (s *SchemaService) UploadSchema(ctx context.Context, input UploadSchemaInpu
 			}
 			newCases := make([]models.TestCase, len(oldCases))
 			for j, tc := range oldCases {
-				newCases[j] = models.TestCase{
-					Category:       tc.Category,
-					PayloadJSON:    tc.PayloadJSON,
-					ExpectedStatus: tc.ExpectedStatus,
-					GeneratedAt:    tc.GeneratedAt, // DEV-11: preserve original generation timestamp
-				}
+				newCases[j] = copyTestCase(tc)
 			}
 			endpoints[i].TestCases = newCases
 		} else if oldEp, routeExists := prevEndpointsByRoute[fmt.Sprintf("%s:%s", endpoints[i].Method, endpoints[i].Path)]; routeExists && isAuthOnlyChange(oldEp, endpoints[i]) {
@@ -168,12 +170,7 @@ func (s *SchemaService) UploadSchema(ctx context.Context, input UploadSchemaInpu
 			var copiedCases []models.TestCase
 			for _, tc := range oldCases {
 				if tc.Category != models.CategorySecurity {
-					copiedCases = append(copiedCases, models.TestCase{
-						Category:       tc.Category,
-						PayloadJSON:    tc.PayloadJSON,
-						ExpectedStatus: tc.ExpectedStatus,
-						GeneratedAt:    tc.GeneratedAt,
-					})
+					copiedCases = append(copiedCases, copyTestCase(tc))
 				}
 			}
 			// Generate fresh security cases for the new auth configuration
@@ -268,6 +265,11 @@ type EndpointDetail struct {
 type TestCaseDetail struct {
 	ID             uuid.UUID       `json:"id"`
 	Category       string          `json:"category"`
+	RuleID         string          `json:"rule_id"`
+	Name           string          `json:"name"`
+	CaseKey        string          `json:"case_key"`
+	Expected       string          `json:"expected"` // e.g. "201", "4xx", "< 500"
+	ValidatesBody  bool            `json:"validates_body"`
 	PayloadJSON    json.RawMessage `json:"payload_json"`
 	ExpectedStatus int             `json:"expected_status"`
 }
@@ -296,9 +298,15 @@ func (s *SchemaService) GetTestCasesByEndpoint(ctx context.Context, userID, endp
 
 	result := make([]TestCaseDetail, len(testCases))
 	for i, tc := range testCases {
+		expect := generator.ParseExpectation(tc.ExpectationJSON, tc.ExpectedStatus)
 		result[i] = TestCaseDetail{
 			ID:             tc.ID,
 			Category:       string(tc.Category),
+			RuleID:         tc.RuleID,
+			Name:           tc.Name,
+			CaseKey:        tc.CaseKey,
+			Expected:       expect.Describe(),
+			ValidatesBody:  expect.ValidateBody,
 			PayloadJSON:    json.RawMessage(tc.PayloadJSON),
 			ExpectedStatus: tc.ExpectedStatus,
 		}
@@ -377,6 +385,20 @@ func toModelEndpoints(endpoints []parser.Endpoint) ([]models.Endpoint, error) {
 		})
 	}
 	return modelEndpoints, nil
+}
+
+// copyTestCase duplicates a stored test case for a new endpoint row.
+func copyTestCase(tc models.TestCase) models.TestCase {
+	return models.TestCase{
+		Category:        tc.Category,
+		RuleID:          tc.RuleID,
+		Name:            tc.Name,
+		CaseKey:         tc.CaseKey,
+		PayloadJSON:     tc.PayloadJSON,
+		ExpectationJSON: tc.ExpectationJSON,
+		ExpectedStatus:  tc.ExpectedStatus,
+		GeneratedAt:     tc.GeneratedAt, // DEV-11: preserve original generation timestamp
+	}
 }
 
 func toJSON(raw json.RawMessage) (datatypes.JSON, error) {

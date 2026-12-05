@@ -59,6 +59,9 @@ type Project struct {
 	OwnerID   uuid.UUID `gorm:"type:uuid;not null"`
 	Name      string    `gorm:"not null"`
 	CreatedAt time.Time `gorm:"not null"`
+	// Variables (JSON object of string→string) replace generated parameter
+	// values with the same name, e.g. {"petId": "42"}.
+	Variables datatypes.JSON `gorm:"type:jsonb;not null;default:'{}'"`
 }
 
 func (p *Project) BeforeCreate(_ *gorm.DB) error {
@@ -101,6 +104,8 @@ type Schema struct {
 	UploadedAt     time.Time `gorm:"not null"`
 	UploadedBy     uuid.UUID `gorm:"type:uuid;not null"`
 	UploadedByUser User      `gorm:"foreignKey:UploadedBy;references:ID;constraint:OnDelete:RESTRICT;"`
+	// GeneratorVersion is the generator.Version that produced this schema's tests.
+	GeneratorVersion int `gorm:"not null;default:1"`
 
 	Endpoints []Endpoint `gorm:"constraint:OnDelete:CASCADE;"`
 }
@@ -151,8 +156,16 @@ type TestCase struct {
 	EndpointID     uuid.UUID        `gorm:"type:uuid;not null;index:idx_test_cases_endpoint_category"`
 	Category       TestCaseCategory `gorm:"type:varchar(20);not null;index:idx_test_cases_endpoint_category"`
 	PayloadJSON    datatypes.JSON   `gorm:"type:jsonb;not null"`
-	ExpectedStatus int              `gorm:"not null"`
+	ExpectedStatus int              `gorm:"not null"` // representative status, for display
 	GeneratedAt    time.Time        `gorm:"not null"`
+
+	RuleID string `gorm:"type:varchar(64);not null;default:''"` // e.g. NEG-MISSING-FIELD
+	Name   string `gorm:"not null;default:''"`                  // human-readable case name
+	// CaseKey is stable across uploads for the same endpoint+rule+variant.
+	CaseKey string `gorm:"type:varchar(32);not null;default:''"`
+	// ExpectationJSON is a generator.Expectation; empty for legacy cases,
+	// which fall back to an exact ExpectedStatus match.
+	ExpectationJSON datatypes.JSON `gorm:"type:jsonb"`
 
 	Endpoint Endpoint `gorm:"foreignKey:EndpointID;references:ID;constraint:OnDelete:CASCADE;"`
 }
@@ -186,6 +199,7 @@ type Run struct {
 	Total       int        `gorm:"not null"`
 	Passed      int        `gorm:"not null"`
 	Failed      int        `gorm:"not null"`
+	Skipped     int        `gorm:"not null"`
 	Error       string     `gorm:"not null"`
 	StartedAt   time.Time  `gorm:"not null"`
 	FinishedAt  *time.Time `gorm:""`
@@ -209,6 +223,10 @@ type Execution struct {
 	ResponseMs   int64      `gorm:"not null"`
 	Passed       bool       `gorm:"not null"`
 	RanAt        time.Time  `gorm:"not null;index"`
+	// FailureReasons is a JSON array of strings explaining a failure.
+	FailureReasons datatypes.JSON `gorm:"type:jsonb"`
+	// ResponseSnippet is a bounded excerpt of a failing response body.
+	ResponseSnippet string `gorm:"not null;default:''"`
 
 	TestCase TestCase `gorm:"foreignKey:TestCaseID;references:ID;constraint:OnDelete:CASCADE;"`
 }
